@@ -12,7 +12,8 @@ const feederRelease = require('./feeder-release');
 const { safePath } = require('./file-journal');
 
 const SKIP_DIRS = new Set([
-  '_dlss5_backup', 'reshade-shaders', 'host64', 'node_modules', '.git',
+  '_dlss5_backup', '_dlss5_mod_disabled', 'reshade-shaders', 'host64', 'node_modules', '.git',
+  'win-arm64ec', 'arm64',
   // Asset trees contain tens of thousands of files but never the runtime DLL
   // or executable we need. Skipping them lets packaged Unreal games be scanned
   // deeper without making every library refresh slower.
@@ -645,14 +646,7 @@ async function scanGame(gameDir) {
   const primaryDlss = selectPrimaryDlss(dlssFiles, chosen);
 
   const exeDir = chosen ? path.dirname(chosen.path) : gameDir;
-  const hasAgilitySdk = Boolean(
-    (exeDir && (fs.existsSync(path.join(exeDir, 'D3D12', 'x64', 'D3D12Core.dll')) ||
-                fs.existsSync(path.join(exeDir, 'D3D12', 'D3D12Core.dll')) ||
-                fs.existsSync(path.join(exeDir, 'D3D12Core.dll')))) ||
-    fs.existsSync(path.join(gameDir, 'D3D12Core.dll')) ||
-    fs.existsSync(path.join(gameDir, 'D3D12', 'D3D12Core.dll')) ||
-    fs.existsSync(path.join(gameDir, 'D3D12', 'x64', 'D3D12Core.dll'))
-  );
+  const hasAgilitySdk = Boolean(require('./agility-sdk').agilitySdkPath(gameDir, exeDir));
   if (chosen) chosen.hasAgilitySdk = hasAgilitySdk;
   for (const cand of exeCandidates) cand.hasAgilitySdk = hasAgilitySdk;
   // When nothing turned up, say which kind of folder this actually is instead
@@ -683,6 +677,7 @@ async function scanGame(gameDir) {
         exe: data.game && data.game.exe,
         previousReShadeRoute: data.previousReShadeRoute || null,
         optiscaler: data.route === 'optiscaler' ? data.optiscaler : null,
+        frameGen: data.route === 'framegen' ? data.frameGen || null : null,
         added: Array.isArray(data.added) ? data.added.filter(item => typeof item === 'string') : [],
         vulkanLayer: data.vulkanLayer || null
       };
@@ -705,8 +700,27 @@ async function scanGame(gameDir) {
     try { recoverable = require('./apply').recoverableManifest(gameDir); } catch {}
   }
   const hasNativeDlss = Boolean(primaryDlss && (!install || !install.added || !install.added.some(item => item.toLowerCase() === primaryDlss.rel.toLowerCase())));
-  if (chosen) chosen.hasNativeDlss = hasNativeDlss;
-  for (const cand of exeCandidates) cand.hasNativeDlss = hasNativeDlss;
+  const hasNativeDlss5 = Boolean(
+    hasNativeDlss &&
+    streamlineFiles.some(f => /^sl\.dlss_nr\.dll$/i.test(f.name)) &&
+    dlssFiles.some(f => /^nvngx_dlssnr\.dll$/i.test(f.name))
+  );
+  // The game's own DLSS frame generation: the Streamline plugin or NVIDIA's
+  // DLSS-G runtime, and not one this app put there. The frame-generation route
+  // hooks these calls, so a copy we added would prove nothing.
+  const ours = new Set(((install && install.added) || []).map(item => item.replace(/\\/g, '/').toLowerCase()));
+  const hasNativeDlssg = [...streamlineFiles, ...dlssFiles].some(f =>
+    /^(sl\.dlss_g|nvngx_dlssg)\.dll$/i.test(f.name) && !ours.has(String(f.rel || '').replace(/\\/g, '/').toLowerCase()));
+  if (chosen) {
+    chosen.hasNativeDlss = hasNativeDlss;
+    chosen.hasNativeDlss5 = hasNativeDlss5;
+    chosen.hasNativeDlssg = hasNativeDlssg;
+  }
+  for (const cand of exeCandidates) {
+    cand.hasNativeDlss = hasNativeDlss;
+    cand.hasNativeDlss5 = hasNativeDlss5;
+    cand.hasNativeDlssg = hasNativeDlssg;
+  }
   let reshade = chosen ? inspectReShade(path.dirname(chosen.path)) : inspectReShade(gameDir);
   if (!reshade.installed && install && install.vulkanLayer &&
       fs.existsSync(install.vulkanLayer.manifest || '')) {
@@ -723,6 +737,8 @@ async function scanGame(gameDir) {
     chosen,
     hasAgilitySdk,
     hasNativeDlss,
+    hasNativeDlss5,
+    hasNativeDlssg,
     emulator: chosen ? chosen.emulator : null,
     dlssFiles,
     primaryDlss,

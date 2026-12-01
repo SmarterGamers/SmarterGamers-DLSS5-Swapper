@@ -7,8 +7,11 @@ const journal = require('./file-journal');
 const core = require('./apply');
 const ini = require('./feeder-config');
 const optiscaler = require('./optiscaler');
+const framegen = require('./framegen');
 const compatibility = require('./compatibility');
 
+// Routes that install OptiScaler and bring no ReShade of their own.
+const OPTI_ROUTES = ['optiscaler', 'framegen'];
 function readManifest(gameDir) {
   const file = path.join(core.backupRoot(gameDir), 'manifest.json');
   if (!fs.existsSync(file)) return null;
@@ -21,7 +24,7 @@ function profileFile(gameDir, exePath, api, route) {
   // The profile file is named after the route, so this list is what decides
   // whether a route can keep its own settings at all - and a route missing
   // from it fails the install with nothing but "Invalid route".
-  if (!['native', 'feeder', 'optiscaler', 'renodx', 'pure-native'].includes(route)) throw new Error('Invalid route');
+  if (!['native', 'feeder', 'optiscaler', 'framegen', 'renodx', 'pure-native'].includes(route)) throw new Error('Invalid route');
   const id = crypto.createHash('sha256').update(`${path.relative(gameDir, exePath).toLowerCase()}|${api}`).digest('hex').slice(0, 24);
   return journal.safePath(gameDir, `_DLSS5_Backup/.profiles/${id}-${route}.json`);
 }
@@ -34,7 +37,7 @@ const CONFIG_FILE = /\.(ini|cfg|txt)$/i;
 function configPaths(gameDir, exePath, route) {
   if (route === 'pure-native') return [];
   const dir = path.dirname(exePath);
-  if (route === 'optiscaler') return [path.join(dir, 'OptiScaler.ini')];
+  if (route === 'optiscaler' || route === 'framegen') return [path.join(dir, 'OptiScaler.ini')];
   const reshade = path.join(dir, 'ReShade.ini');
   const preset = ini.presetPath(dir, ini.readText(reshade));
   const files = [reshade, path.join(dir, 'dlss5-feed.cfg'), path.join(dir, 'host64', 'ReShade.ini')];
@@ -113,7 +116,7 @@ async function install(config, log = () => {}) {
     return core.applySwap(config, log);
   }
   return journal.transaction(config.gameDir, async () => {
-    if (!old && config.route !== 'optiscaler') {
+    if (!old && !OPTI_ROUTES.includes(config.route)) {
       // Native ReShade may already have an untouched custom preset. Capture
       // its original bytes before the first managed session, while saving
       // subsequent user tuning separately for round-trip backend switches.
@@ -130,21 +133,14 @@ async function install(config, log = () => {}) {
     }
     if (config.route !== 'pure-native') {
       const exeDir = config.exePath ? path.dirname(config.exePath) : config.gameDir;
-      const hasAgility = Boolean(
-        (exeDir && (fs.existsSync(path.join(exeDir, 'D3D12', 'x64', 'D3D12Core.dll')) ||
-                    fs.existsSync(path.join(exeDir, 'D3D12', 'D3D12Core.dll')) ||
-                    fs.existsSync(path.join(exeDir, 'D3D12Core.dll')))) ||
-        fs.existsSync(path.join(config.gameDir, 'D3D12Core.dll')) ||
-        fs.existsSync(path.join(config.gameDir, 'D3D12', 'D3D12Core.dll')) ||
-        fs.existsSync(path.join(config.gameDir, 'D3D12', 'x64', 'D3D12Core.dll'))
-      );
+      const hasAgility = Boolean(require('./agility-sdk').agilitySdkPath(config.gameDir, exeDir));
       if (hasAgility) {
         throw new Error('This game uses DirectX 12 Agility SDK (D3D12Core.dll). Proxy hooks (OptiScaler, ReShade, Feeder) cause DXGI command queue deadlocks. Only Pure Native DLSS mode is permitted.');
       }
     }
-    if (config.route !== 'optiscaler') compatibility.assertLoaderCompatible(config, changed ? null : old);
+    if (!OPTI_ROUTES.includes(config.route)) compatibility.assertLoaderCompatible(config, changed ? null : old);
     const profile = changed || !old ? loadProfile(config) : {};
-    if (config.route !== 'optiscaler' && Object.keys(profile).length) {
+    if (!OPTI_ROUTES.includes(config.route) && Object.keys(profile).length) {
       const manifest = core.beginManifest(config.gameDir, config.exePath, config.api);
       for (const [rel, text] of Object.entries(profile)) {
         await core.writeTracked(manifest, config.gameDir, journal.safePath(config.gameDir, rel), text, { kind: 'config' });
@@ -152,6 +148,7 @@ async function install(config, log = () => {}) {
     }
     let manifest;
     if (config.route === 'optiscaler') manifest = await optiscaler.install({ ...config, profile }, log);
+    else if (config.route === 'framegen') manifest = await framegen.install({ ...config, profile }, log);
     else manifest = await core.applySwap(config, log);
     for (const companion of config.route === 'native' ? (config.companions || []) : []) {
       const dest = path.join(path.dirname(config.exePath), path.basename(companion));
@@ -159,7 +156,7 @@ async function install(config, log = () => {}) {
       await core.enableAddonInIni(path.dirname(config.exePath), path.basename(companion),
         (code, params) => log({ code, params }), config.gameDir, manifest);
     }
-    if (config.route === 'optiscaler' && old && old.route !== 'optiscaler') manifest.previousReShadeRoute = old.route;
+    if (OPTI_ROUTES.includes(config.route) && old && !OPTI_ROUTES.includes(old.route)) manifest.previousReShadeRoute = old.route;
     await core.saveActiveManifest(config.gameDir, manifest);
     return manifest;
   });

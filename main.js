@@ -28,8 +28,12 @@ const gpuModel = require('./src/shared/gpu-model');
 const componentCode = (error, fallback) => (error && error.code === 'componentRemoved' ? 'componentQuarantined' : fallback);
 const installRoutes = require('./src/shared/install-routes');
 const renderingApi = require('./src/shared/rendering-api');
+const launchApi = require('./src/shared/launch-api');
+const launchSwitch = require('./src/core/launch-switch');
+const cloudMode = require('./src/core/cloud-mode');
 const { projectUrl } = require('./src/core/project-links');
 const optiscaler = require('./src/core/optiscaler');
+const framegen = require('./src/core/framegen');
 const { missingPayload } = require('./src/core/payload-guidance');
 const backends = require('./src/core/backend-manager');
 const journal = require('./src/core/file-journal');
@@ -518,17 +522,194 @@ ipcMain.handle('set-lang', (_event, lang) => {
 ipcMain.handle('launch-game', async (_event, dir) => {
   if (typeof dir !== 'string' || !path.isAbsolute(dir)) return { ok: false, message: 'errApiChoice' };
   const known = lastGames.find((game) => keyFor(game.dir) === keyFor(dir));
+  // The DirectX 11 / 12 choice on the sheet travels with Play where the engine
+  // takes its renderer on the command line. The folder is only scanned when a
+  // choice exists at all, so an ordinary launch stays the single call it was.
+  let switched = null;
+  let switchExe = null;
+  try {
+    const state = loadState();
+    if (state.apiOverrides && Object.keys(state.apiOverrides).length) {
+      const scan = await scanGame(dir);
+      switchExe = scan.chosen && scan.chosen.path;
+      const choice = switchExe ? apiPreference(state, dir, switchExe) : 'auto';
+      if (launchApi.CHOICES.includes(choice)) {
+        switched = launchApi.plan({
+          engine: launchSwitch.forExe(dir, switchExe).engine,
+          choice,
+          launcher: known && known.launcher,
+          appid: known && known.appid
+        });
+      }
+    }
+  } catch { switched = null; }
+  if (switched && switched.via === 'steam') {
+    await shell.openExternal(switched.url);
+    return { ok: true, via: 'steam', args: switched.args };
+  }
+  if (switched && switched.via === 'exe') {
+    try {
+      const child = require('child_process').spawn(switchExe, switched.args, { cwd: path.dirname(switchExe), detached: true, stdio: 'ignore' });
+      // A missing or blocked executable reports through this event; without a
+      // listener it would take the whole app down.
+      child.on('error', () => {});
+      child.unref();
+      return { ok: true, via: 'exe', args: switched.args };
+    } catch (error) { return { ok: false, message: error.message }; }
+  }
+  // Started the ordinary way. `note` says why a DirectX choice could not go with it.
+  const note = switched && switched.reason ? switched.reason : null;
   if (known && known.appid) {
     await shell.openExternal(`steam://rungameid/${String(known.appid).replace(/[^0-9]/g, '')}`);
-    return { ok: true, via: 'steam' };
+    return { ok: true, via: 'steam', args: [], note };
   }
   try {
     const scan = await scanGame(dir);
     const exe = scan.chosen && scan.chosen.path;
     if (!exe) return { ok: false, message: 'No game executable found' };
     const error = await shell.openPath(exe);
-    return error ? { ok: false, message: error } : { ok: true, via: 'exe' };
+    return error ? { ok: false, message: error } : { ok: true, via: 'exe', args: [], note };
   } catch (error) { return { ok: false, message: error.message }; }
+});
+
+// ---------------- cloud gaming / browser mode ----------------
+// Xbox Cloud Gaming and Remote Play run the game elsewhere, so DLSS has nothing
+// to hook. This screen sets up what does reach a browser stream: hardware
+// acceleration, RTX Video Super Resolution and a Lossless Scaling profile.
+// The rules live in src/core/cloud-mode.js; this part only runs Windows tools.
+function cloudRun(file, args) {
+  return new Promise(resolve => {
+    require('child_process').execFile(file, args, { windowsHide: true, timeout: 10000, maxBuffer: 8 * 1024 * 1024 },
+      (error, stdout) => resolve(String(stdout || (error && error.stdout) || '')));
+  });
+}
+async function cloudRunning() { return cloudMode.runningImages(await cloudRun('tasklist', ['/FO', 'CSV', '/NH'])); }
+async function cloudSteamRoot() {
+  const text = await cloudRun('reg', ['query', 'HKCU\\Software\\Valve\\Steam', '/v', 'SteamPath']);
+  const match = text.match(/SteamPath\s+REG_SZ\s+(.+)/);
+  return match ? path.normalize(match[1].trim()) : null;
+}
+function cloudDisplay() {
+  const { screen } = require('electron');
+  const primary = screen.getPrimaryDisplay();
+  const display = {
+    width: Math.round(primary.size.width * primary.scaleFactor),
+    height: Math.round(primary.size.height * primary.scaleFactor),
+    refreshRate: Math.round(primary.displayFrequency || 60)
+  };
+  return { ...display, target: cloudMode.targetFor(display.refreshRate), flowScale: cloudMode.flowScaleFor(display.height) };
+}
+async function cloudStatus() {
+  const [running, vsrText, steamRoot] = await Promise.all([
+    cloudRunning(),
+    cloudRun('reg', ['query', cloudMode.DISPLAY_CLASS_KEY, '/s', '/f', 'SuperResolution', '/v']),
+    cloudSteamRoot()
+  ]);
+  const losslessExe = cloudMode.losslessExe({ steamRoot });
+  const browsers = Object.values(cloudMode.BROWSERS).map(browser => {
+    const exe = cloudMode.browserExe(browser.id);
+    return {
+      id: browser.id,
+      name: browser.name,
+      installed: Boolean(exe),
+      running: running.has(browser.exe),
+      hardwareAcceleration: cloudMode.hardwareAcceleration(browser.id).enabled,
+      losslessProfile: cloudMode.losslessStatus(browser.id).profile,
+      profileTitle: cloudMode.profileTitle(browser.id)
+    };
+  });
+  return {
+    ok: true,
+    browsers,
+    vsr: cloudMode.parseVsr(vsrText),
+    lossless: { installed: Boolean(losslessExe), exe: losslessExe, running: running.has('losslessscaling.exe') },
+    display: cloudDisplay(),
+    url: cloudMode.CLOUD_URL
+  };
+}
+// Lossless Scaling saves its settings when it closes, so it is asked to close
+// (a normal close, not a kill) and the edit is made after it has exited.
+async function cloudCloseLossless() {
+  await cloudRun('taskkill', ['/IM', 'LosslessScaling.exe']);
+  for (let i = 0; i < 40; i++) {
+    if (!(await cloudRunning()).has('losslessscaling.exe')) return true;
+    await new Promise(r => setTimeout(r, 250));
+  }
+  return false;
+}
+// Started by Explorer, as a desktop shortcut would be, so Lossless Scaling's
+// parent is Explorer, not this app: ending this app's process tree must not
+// end frame generation. (spawn and shell.openPath both leave it in this
+// app's tree.)
+function cloudStartLossless(exe) {
+  require('child_process').execFile('explorer.exe', [exe], { windowsHide: true }, () => {});
+}
+// Lossless Scaling scales with the profile selected in its own list, so the
+// browser's profile is selected there (UI Automation, see cloud-mode.js).
+function cloudSelectProfile(title) {
+  return new Promise(resolve => {
+    require('child_process').execFile('powershell.exe',
+      ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-Command', cloudMode.SELECT_PROFILE_PS],
+      { windowsHide: true, timeout: 30000, env: { ...process.env, SG_LS_PROFILE: title } },
+      (_error, stdout) => resolve(cloudMode.parseSelectResult(stdout)));
+  });
+}
+ipcMain.handle('cloud-select', async (_event, id) => {
+  try {
+    if (!cloudMode.BROWSERS[id]) return { ok: false, reason: 'cloudUnknownBrowser' };
+    const status = await cloudStatus();
+    if (!status.lossless.installed) return { ok: false, reason: 'cloudLosslessMissing' };
+    if (!cloudMode.losslessStatus(id).profile) return { ok: false, reason: 'cloudProfileNo' };
+    if (!status.lossless.running) cloudStartLossless(status.lossless.exe);
+    const title = cloudMode.profileTitle(id);
+    const selected = await cloudSelectProfile(title);
+    return { ok: selected === 'selected', selected, title };
+  } catch (error) { return { ok: false, message: error.message }; }
+});
+ipcMain.handle('cloud-status', async () => {
+  try { return await cloudStatus(); } catch (error) { return { ok: false, message: error.message }; }
+});
+ipcMain.handle('cloud-apply', async (_event, id, options = {}) => {
+  try {
+    if (!cloudMode.BROWSERS[id]) return { ok: false, reason: 'cloudUnknownBrowser' };
+    const status = await cloudStatus();
+    const browser = status.browsers.find(b => b.id === id);
+    const steps = [];
+    steps.push({ step: 'hardwareAcceleration', ...cloudMode.enableHardwareAcceleration(id, { running: browser.running }) });
+    if (!status.lossless.installed) {
+      steps.push({ step: 'lossless', ok: false, reason: 'cloudLosslessMissing' });
+    } else if (status.lossless.running && !options.restartLossless) {
+      steps.push({ step: 'lossless', ok: false, reason: 'cloudLosslessRunning', canRestart: true });
+    } else {
+      const wasRunning = status.lossless.running;
+      if (wasRunning && !(await cloudCloseLossless())) {
+        steps.push({ step: 'lossless', ok: false, reason: 'cloudLosslessWouldNotClose' });
+      } else {
+        const result = cloudMode.writeLosslessProfile(id, { display: status.display, running: false });
+        steps.push({ step: 'lossless', ...result });
+        // Started again if it was open, after a successful edit so the profile
+        // is ready, or the first time so it creates its settings file.
+        if (wasRunning || result.ok || result.reason === 'cloudLosslessNoSettings') cloudStartLossless(status.lossless.exe);
+        // Then the new profile is selected, since that is what the hotkey uses.
+        if (result.ok) steps.push({ step: 'select', ok: (await cloudSelectProfile(result.title)) === 'selected', title: result.title });
+      }
+    }
+    steps.push({ step: 'vsr', ok: status.vsr.enabled === true, ...status.vsr, reason: status.vsr.known ? (status.vsr.enabled ? null : 'cloudVsrOff') : 'cloudVsrUnknown' });
+    return { ok: steps.every(s => s.ok), steps };
+  } catch (error) { return { ok: false, message: error.message }; }
+});
+ipcMain.handle('cloud-open', async (_event, id) => {
+  const exe = cloudMode.browserExe(id);
+  if (!exe) return { ok: false, reason: 'cloudNoBrowser' };
+  const child = require('child_process').spawn(exe, [cloudMode.CLOUD_URL], { detached: true, stdio: 'ignore' });
+  child.unref();
+  return { ok: true };
+});
+ipcMain.handle('cloud-open-nvidia', async () => {
+  const exe = path.join(process.env.ProgramFiles || 'C:\\Program Files', 'NVIDIA Corporation', 'NVIDIA App', 'CEF', 'NVIDIA App.exe');
+  if (!fs.existsSync(exe)) return { ok: false, reason: 'cloudNoNvidiaApp' };
+  const error = await shell.openPath(exe);
+  return { ok: !error };
 });
 ipcMain.handle('set-rail', (_event, rail) => {
   const state = loadState();
@@ -1376,6 +1557,23 @@ ipcMain.handle('set-optiscaler-build', (_event, dir, version) => {
   return chosen;
 });
 
+// XeSS FG or FSR FG, per game. Only the names framegen.js knows are kept.
+ipcMain.handle('framegen-output', (_event, dir) => ({
+  outputs: Object.entries(framegen.OUTPUTS).map(([value, o]) => ({ value, label: o.label })),
+  current: framegen.outputFor((loadState().frameGenOutput || {})[path.resolve(String(dir || '')).toLowerCase()])
+}));
+ipcMain.handle('set-framegen-output', (_event, dir, value) => {
+  if (typeof dir !== 'string' || !dir) return null;
+  const state = loadState();
+  const key = path.resolve(dir).toLowerCase();
+  const chosen = framegen.outputFor(value);
+  const map = { ...(state.frameGenOutput || {}) };
+  if (chosen === framegen.DEFAULT_OUTPUT) delete map[key]; else map[key] = chosen;
+  state.frameGenOutput = map;
+  saveState(state);
+  return chosen;
+});
+
 ipcMain.handle('addons', () => addonLibrary());
 
 // Switching one on leaves the others alone. The single exception is a build
@@ -1672,6 +1870,7 @@ ipcMain.handle('details', async (_event, dir) => {
     installedExe: scan.install && scan.install.exe,
     previousReShadeRoute: scan.install && scan.install.previousReShadeRoute,
     optiscaler: scan.install && scan.install.optiscaler,
+    frameGen: scan.install && scan.install.frameGen,
     recommendedRoute: installRoutes.recommendedRoute(scan),
     exes: scan.exeCandidates.map((e) => ({
       rel: e.rel, path: e.path, apiLabel: e.apiLabel, api: e.api,
@@ -1680,10 +1879,13 @@ ipcMain.handle('details', async (_event, dir) => {
       installIssue: compatibility.targetIssue(dir, e.path),
       antiCheatWarning: compatibility.hasAntiCheat(dir, e.path),
       hasNativeDlss,
+      hasNativeDlssg: Boolean(e.hasNativeDlssg),
+      hasAgilitySdk: Boolean(e.hasAgilitySdk),
       apiOverride: apiPreference(state, dir, e.path),
       reshadeProxy: reshadeProxyPreference(state, dir, e.path),
+      launchSwitch: launchSwitch.forGame(dir, e.path, (lastGames.find((game) => keyFor(game.dir) === keyFor(dir)) || {}).launcher),
       apiChoices: e.apiChoices || [{ api: e.api, label: e.apiLabel }],
-      routes: installRoutes.routesFor({ ...e, hasNativeDlss })
+      routes: installRoutes.routesFor({ ...e, hasNativeDlss, antiCheatWarning: compatibility.hasAntiCheat(dir, e.path) })
     })),
     files,
     currentDlss: scan.primaryDlss ? {
@@ -1695,7 +1897,9 @@ ipcMain.handle('details', async (_event, dir) => {
     reshade: scan.reshade,
     hasBackup: scan.hasBackup || fs.existsSync(journal.pendingPath(dir)),
     newDlss: detailsPayload && detailsPayload.source ? detailsPayload.source.dlssVersion : null,
-    crashDiagnosis: crashDoctor.diagnoseGame(dir)
+    // With the executable, so games whose exe sits in a subfolder (Xbox
+    // Content\, Unreal Binaries\Win64) are checked where their DLLs load.
+    crashDiagnosis: crashDoctor.diagnoseGame(dir, scan.chosen?.path)
   };
 });
 
@@ -1764,10 +1968,16 @@ ipcMain.handle('install', (event, dir, exePath, requestedRoute, requestedApi) =>
   const target = renderingApi.effective(detected, selection);
   compatibility.assertSafeTarget(dir, target.path);
   target.hasNativeDlss = installRoutes.nativeDlssPresent(scan);
+  target.hasAntiCheat = compatibility.hasAntiCheat(dir, target.path);
   const api = target.api;
   const availableRoutes = installRoutes.routesFor(target, api);
   if (requestedRoute === 'optiscaler' && !availableRoutes.includes('optiscaler')) {
     return { ok: false, code: installRoutes.optiReason(target, api) || 'optiUnsupported' };
+  }
+  // Never fall back to another route when frame generation was asked for and
+  // refused: the person would get a different mod than the one they picked.
+  if (requestedRoute === 'framegen' && !availableRoutes.includes('framegen')) {
+    return { ok: false, code: installRoutes.frameGenReason(target, api) || 'fgUnsupported' };
   }
   if (!availableRoutes.length) return { ok: false, code: 'unsupportedRendererHint', message: 'This rendering API is not supported. Select the game’s DirectX 11 mode where available.' };
   const recommendedRoute = installRoutes.recommendedRoute(scan, target);
@@ -1815,6 +2025,32 @@ ipcMain.handle('install', (event, dir, exePath, requestedRoute, requestedApi) =>
 
   let optiRoot = null;
   let optiVersion = null;
+  const frameGenOutput = framegen.outputFor((loadState().frameGenOutput || {})[path.resolve(dir).toLowerCase()]);
+  if (route === 'framegen') {
+    optiscaler.checkConflicts(dir, target.path, old, api);
+    const gpu = await guards.gpuInfo();
+    // RTX 40 and 50 run NVIDIA's own DLSS frame generation; this route is for
+    // the cards it refuses. Said, never enforced - the person decides.
+    const nativeCapable = Array.isArray(gpu) && gpu.some(g => /\bRTX\s*(40|50)\d{2}\b/i.test(g.name));
+    // The generic anti-cheat warning was already accepted above; say once more,
+    // in the frame-generation dialog itself, what that acceptance covers.
+    const antiCheatNote = antiCheatAcknowledged ? featureText('fgAntiCheat') : null;
+    const confirmation = await dialog.showMessageBox(win, {
+      type: 'question', title: featureText('backendFrameGen'),
+      message: featureText('fgConfirm', framegen.OUTPUTS[frameGenOutput].label),
+      detail: [gpu ? gpu.map(g => `${g.name} — ${g.driver}`).join('\n') : null,
+        antiCheatNote,
+        nativeCapable ? featureText('fgNativeCapable') : null,
+        featureText('fgHint')].filter(Boolean).join('\n\n'),
+      buttons: [featureText('installFrameGen'), featureText('cancel')], defaultId: 0, cancelId: 1
+    });
+    if (confirmation.response !== 0) return { ok: false, cancelled: true };
+    send({ code: 'optiDownloading', params: {} });
+    optiVersion = framegen.FG_RELEASE_VERSION;
+    try { optiRoot = await optiscaler.ensureOptiScaler(app.getPath('userData'), optiVersion); }
+    catch (err) { return { ok: false, code: componentCode(err, 'errOptiDownload'), message: err.message }; }
+    send({ code: 'optiVerified', params: { version: optiVersion } });
+  }
   if (route === 'optiscaler') {
     optiscaler.checkConflicts(dir, target.path, old, api);
     if (api === 'vulkan' && await vulkanLayer.existing(vulkanLayer.defaultRunner)) return { ok: false, code: 'errOptiVulkanLayer' };
@@ -1927,7 +2163,7 @@ ipcMain.handle('install', (event, dir, exePath, requestedRoute, requestedApi) =>
         // indistinguishable from a bug.
         // The one reason that applies, in words: "does not attach on
         // renodx/DirectX 11" read as a fault on every route (#338).
-        const why = target.bitness !== 64 ? 'bits' : route === 'renodx' ? 'multipass' : route === 'optiscaler' ? 'optiscaler' : 'api';
+        const why = target.bitness !== 64 ? 'bits' : route === 'renodx' ? 'multipass' : (route === 'optiscaler' || route === 'framegen') ? 'optiscaler' : 'api';
         send({ code: 'overlayNotForRoute', params: { why, api: target.apiLabel || target.api } });
       }
     } catch (error) {
@@ -1955,6 +2191,9 @@ ipcMain.handle('install', (event, dir, exePath, requestedRoute, requestedApi) =>
       source: p.source,
       optiRoot,
       optiVersion,
+      output: frameGenOutput,
+      hasAgilitySdk: Boolean(target.hasAgilitySdk),
+      hasNativeDlssg: Boolean(target.hasNativeDlssg),
       companions,
       reshadeSetup: p.reshadeSetup,
       setupRunner: proton ? createSetupRunner(proton) : undefined,
@@ -1962,7 +2201,7 @@ ipcMain.handle('install', (event, dir, exePath, requestedRoute, requestedApi) =>
       // DirectX 11 (#328) and the wrapped DirectX 8/9 titles that become
       // DirectX 11 inside dgVoodoo (#343). Not DirectX 12, which never loads
       // d3d11.dll, and not OptiScaler, which has no ReShade of its own.
-      reshadeProxy: ['dxgi', 'd3d8', 'd3d9', 'ddraw'].includes(api) && target.apiLabel !== 'DirectX 12' && route !== 'optiscaler'
+      reshadeProxy: ['dxgi', 'd3d8', 'd3d9', 'ddraw'].includes(api) && target.apiLabel !== 'DirectX 12' && route !== 'optiscaler' && route !== 'framegen'
         ? reshadeProxyPreference(loadState(), dir, target.path) : 'dxgi',
       installReShade: true,
       addMissingDlss: true,

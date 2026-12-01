@@ -83,6 +83,7 @@ function show(view) {
   if (view === 'overlays') window.overlayLab.render();
   if (view === 'community') window.communityUi.render();
   if (view === 'chat') window.chatUi?.render?.();
+  if (view === 'cloud') window.cloudModeUi?.render?.();
 }
 
 for (const link of document.querySelectorAll('[data-project]')) {
@@ -329,7 +330,11 @@ async function renderHistory() {
     : `<div class="pad" style="color:var(--dim);font-size:13.5px">${t('histEmpty')}</div>`;
 }
 
-const historyRoute = row => ({ native: 'ReShade / RenoDX', feeder: 'ReShade / DLSS5-Feeder', optiscaler: 'OptiScaler DLSS-NR' }[row.route] || row.route || '');
+const historyRoute = row => ({ native: 'ReShade / RenoDX', feeder: 'ReShade / DLSS5-Feeder', optiscaler: 'OptiScaler DLSS-NR', framegen: 'OptiScaler Frame Generation' }[row.route] || row.route || '');
+// Backends that are OptiScaler, not ReShade: they get their own entry in the
+// backend picker and never appear in ReShade's route list.
+const OPTI_BACKENDS = ['optiscaler', 'framegen'];
+const backendName = route => route === 'optiscaler' ? 'OptiScaler DLSS-NR' : route === 'framegen' ? 'OptiScaler Frame Generation' : route ? 'ReShade' : t('none');
 function historyAction(row) {
   if (row.action === 'restore') return t('restored');
   if (row.action === 'recovery') return t('historyRecovered');
@@ -770,7 +775,7 @@ function selectedRoute(d, pick, dir) {
 function installLabel(d, pick, dir) {
   const route = pick && selectedRoute(d, pick, dir);
   if (d.installedRoute && route !== d.installedRoute) return t('applyBackend');
-  return route === 'optiscaler' ? t('installOpti') : t('install');
+  return route === 'optiscaler' ? t('installOpti') : route === 'framegen' ? t('installFrameGen') : t('install');
 }
 
 // Every note about this game in one box that can be put away. A warning still
@@ -816,12 +821,22 @@ function installOptions(d, pick, dir) {
   const route = selectedRoute(d, pick, dir, api.api);
   const routes = routesFor(pick);
   const opti = route === 'optiscaler';
-  const optiReason = window.installRoutes.optiReason(window.renderingApi.effective(pick, pick.apiOverride || 'auto'));
+  const fg = route === 'framegen';
+  const effectiveTarget = window.renderingApi.effective(pick, pick.apiOverride || 'auto');
+  const optiReason = window.installRoutes.optiReason(effectiveTarget);
+  const fgReason = window.installRoutes.frameGenReason(effectiveTarget);
   const apiField = `<label class="api-field"><span>${t('fApi')}</span><select id="apiChoice" aria-describedby="apiHint">
     <option value="auto"${!pick.apiOverride || pick.apiOverride === 'auto' ? ' selected' : ''}>${esc(t('apiAutomatic', pick.apiLabel || t('unknownApi')))}</option>
     ${window.renderingApi.choices.map(item => `<option value="${item.value}"${pick.apiOverride === item.value ? ' selected' : ''}>${item.label}</option>`).join('')}
     </select></label>`;
-  const apiHint = `<div class="emu-note" id="apiHint"><span>${t('apiOverrideHint')}</span>${api.api === 'vulkan' && !opti ? `<span>${t('apiVulkanHint')}</span>` : ''}</div>`;
+  // The DirectX 11 / 12 choice travels with Play where the engine takes it on
+  // the command line; say which of the three cases this game is.
+  const launchInfo = pick.launchSwitch || { supported: false, args: {} };
+  const launchChoice = pick.apiOverride === 'd3d11' || pick.apiOverride === 'd3d12' ? pick.apiOverride : null;
+  const launchHint = launchChoice
+    ? `<span>${launchInfo.supported ? esc(t('launchSwitchOn', (launchInfo.args[launchChoice] || []).join(' '))) : esc(t(launchInfo.reason || 'launchSwitchUnsupported'))}</span>`
+    : (launchInfo.supported ? `<span>${esc(t('launchSwitchAvailable'))}</span>` : '');
+  const apiHint = `<div class="emu-note" id="apiHint"><span>${t('apiOverrideHint')}</span>${launchHint}${api.api === 'vulkan' && !opti ? `<span>${t('apiVulkanHint')}</span>` : ''}</div>`;
   // Keep the picker available even when automatic detection yields DX10 or an
   // unsupported renderer. Otherwise the user cannot correct that detection.
   if (!routes.length) return `<div class="install-options" data-title="${esc(t('sheetSetup'))}">${apiField}</div>${notesBox([apiHint, `<div class="emu-note">${t('unsupportedRendererHint')}</div>`, warning], Boolean(warning))}`;
@@ -829,22 +844,26 @@ function installOptions(d, pick, dir) {
     <div class="install-options" data-title="${esc(t('sheetSetup'))}">
       ${apiField}
       <label><span>${t('fBackend')}</span><select id="backendChoice" aria-describedby="backendHint">
-        <option value="reshade"${opti ? '' : ' selected'}>${t('backendReShade')}</option>
+        <option value="reshade"${opti || fg ? '' : ' selected'}>${t('backendReShade')}</option>
         <option value="optiscaler"${opti ? ' selected' : ''}${optiReason ? ' disabled' : ''}>OptiScaler DLSS-NR</option>
+        <option value="framegen"${fg ? ' selected' : ''}${fgReason ? ' disabled' : ''}>${t('backendFrameGen')}</option>
       </select></label>
-      ${!opti ? `<label><span>${t('fRoute')}</span><select id="routeChoice">${routes.filter(item => item !== 'optiscaler').map((item) =>
+      ${!opti && !fg ? `<label><span>${t('fRoute')}</span><select id="routeChoice">${routes.filter(item => !OPTI_BACKENDS.includes(item)).map((item) =>
         `<option value="${item}"${item === route ? ' selected' : ''}>${t(item === 'feeder' ? 'routeFeeder' : item === 'renodx' ? 'routeRenodx' : item === 'pure-native' ? 'routePureNative' : 'routeNative')}</option>`).join('')}</select></label>
       ` : ''}
-      ${!opti && RESHADE_PROXY_APIS.includes(api.api) && api.label !== 'DirectX 12' ? `<label><span>${t('fReshadeFile')}</span><select id="reshadeProxy">
+      ${!opti && !fg && RESHADE_PROXY_APIS.includes(api.api) && api.label !== 'DirectX 12' ? `<label><span>${t('fReshadeFile')}</span><select id="reshadeProxy">
         <option value="dxgi"${pick.reshadeProxy !== 'd3d11' ? ' selected' : ''}>dxgi.dll</option>
         <option value="d3d11"${pick.reshadeProxy === 'd3d11' ? ' selected' : ''}>d3d11.dll</option>
       </select></label>` : ''}
       ${opti ? `<label><span>${t('fOptiBuild')}</span><select id="optiBuild"></select></label>` : ''}
+      ${fg ? `<label><span>${t('fFgOutput')}</span><select id="fgOutput"></select></label>` : ''}
     </div>
     ${notesBox([
-      `<div class="emu-note" id="apiHint"><span>${t('apiOverrideHint')}</span>${api.api === 'vulkan' && !opti ? `<span>${t('apiVulkanHint')}</span>` : ''}</div>`,
-      `<div class="emu-note backend-note" id="backendHint"><span>${t(opti ? 'optiHint' : 'backendHint')}</span>
-        ${optiReason ? `<span>${t(optiReason)}</span>` : ''}
+      `<div class="emu-note" id="apiHint"><span>${t('apiOverrideHint')}</span>${launchHint}${api.api === 'vulkan' && !opti ? `<span>${t('apiVulkanHint')}</span>` : ''}</div>`,
+      `<div class="emu-note backend-note" id="backendHint"><span>${t(opti ? 'optiHint' : fg ? 'fgHint' : 'backendHint')}</span>
+        ${optiReason && !fg ? `<span>${t(optiReason)}</span>` : ''}
+        ${fgReason && (fg || pick.hasNativeDlssg) ? `<span>${t(fgReason)}</span>` : ''}
+        ${fg && (d.antiCheatWarning || pick.antiCheatWarning) ? `<span class="anti-cheat-warning" role="alert"><b>${t('fgAntiCheat')}</b></span>` : ''}
         ${route === 'pure-native' ? `<span>${t('routePureNativeHint')}</span>` : ''}
         ${route === 'native' ? `<span>${t('nativeEffectsHint')}</span>` : ''}
         ${route === 'renodx' ? `<span>${t('routeRenodxHint')}</span>` : ''}
@@ -1026,8 +1045,8 @@ async function openSheet(dir, keepLog = false) {
         ${showExeFact && pick ? spec(t('fExe'), esc(pick.rel.split(/[\/]/).pop()), null, pick.rel) : ''}
         ${pick ? spec(t('fArchitecture'), `${pick.bitness || '?'}-bit`) : ''}
         ${spec(t('fApi'), esc((pick && selectedApi(pick, dir).label) || reasonText(d.reason) || '—'), pick && selectedApi(pick, dir).api === 'dxgi' ? 'on' : 'off')}
-        ${spec(t('installedBackend'), esc(d.installedRoute === 'optiscaler' ? 'OptiScaler DLSS-NR' : d.installedRoute ? 'ReShade' : t('none')), d.installedRoute ? 'on' : 'off')}
-        ${spec('DLSS', pick && selectedRoute(d, pick, dir) === 'optiscaler' ? esc(inGameDlss || t('none')) : dlssValue(inGameDlss, d.newDlss, upToDate))}
+        ${spec(t('installedBackend'), esc(backendName(d.installedRoute)), d.installedRoute ? 'on' : 'off')}
+        ${spec('DLSS', pick && OPTI_BACKENDS.includes(selectedRoute(d, pick, dir)) ? esc(inGameDlss || t('none')) : dlssValue(inGameDlss, d.newDlss, upToDate))}
         ${d.optiscaler ? spec('OptiScaler', esc(d.optiscaler.installed ? d.optiscaler.version : t('notInstalled')), d.optiscaler.installed ? 'on' : 'off') : ''}
         ${spec(t('fAddon'), esc(d.addon ? t('installed') : t('notPresent')), d.addon ? 'on' : 'off')}
         ${spec(t('fReShade'), esc(d.reshade.installed
@@ -1116,13 +1135,26 @@ async function openSheet(dir, keepLog = false) {
       };
     }).catch(() => buildSelect.closest('label')?.remove());
   }
+  const outputSelect = $('fgOutput');
+  if (outputSelect) {
+    window.lab.frameGenOutput(dir).then(({ outputs, current }) => {
+      if ($('fgOutput') !== outputSelect) return;   // the sheet moved on
+      outputSelect.innerHTML = outputs.map(o => `<option value="${esc(o.value)}"${o.value === current ? ' selected' : ''}>${esc(o.label)}</option>`).join('');
+      outputSelect.onchange = async () => {
+        outputSelect.disabled = true;
+        try { await window.lab.setFrameGenOutput(dir, outputSelect.value); }
+        catch (error) { log(error.message); }
+        finally { outputSelect.disabled = false; }
+      };
+    }).catch(() => outputSelect.closest('label')?.remove());
+  }
   const routeSelect = $('routeChoice');
   if (routeSelect) routeSelect.onchange = () => { routeChoice.set(dir, routeSelect.value); openSheet(dir, true); };
   const backendSelect = $('backendChoice');
   if (backendSelect) backendSelect.onchange = () => {
-    const available = routesFor(pick).filter(route => route !== 'optiscaler');
+    const available = routesFor(pick).filter(route => !OPTI_BACKENDS.includes(route));
     const previous = available.includes(d.previousReShadeRoute) ? d.previousReShadeRoute : d.recommendedRoute;
-    routeChoice.set(dir, backendSelect.value === 'optiscaler' ? 'optiscaler' : available.includes(previous) ? previous : available[0]);
+    routeChoice.set(dir, OPTI_BACKENDS.includes(backendSelect.value) ? backendSelect.value : available.includes(previous) ? previous : available[0]);
     openSheet(dir, true);
   };
   $('doInstall').onclick = () => runJob('install', dir);
@@ -1690,7 +1722,7 @@ document.addEventListener('keydown', (e) => {
 // DirectX 11 games that ignore dxgi.dll (#328), and the wrapped DirectX 8/9
 // ones that become DirectX 11 inside dgVoodoo (#343).
 const RESHADE_PROXY_APIS = ['dxgi', 'd3d8', 'd3d9', 'ddraw'];
-const SPOKEN_JOB_CODES = new Set(['historySaveWarning', 'driverNeuralFault', 'oldShaderCompiler', 'overlaySkipped', 'feedVkLayerReady', 'neuralModelKept', 'rivalConsumerSetAside', 'overlayNotForRoute', 'multipassNext', 'forwarderRetired', 'optiDownloading', 'optiVerified', 'restoreRecovered']);
+const SPOKEN_JOB_CODES = new Set(['historySaveWarning', 'driverNeuralFault', 'oldShaderCompiler', 'overlaySkipped', 'feedVkLayerReady', 'neuralModelKept', 'frameGenInstalled', 'rivalConsumerSetAside', 'overlayNotForRoute', 'multipassNext', 'forwarderRetired', 'optiDownloading', 'optiVerified', 'restoreRecovered']);
 window.lab.onJob((e) => jobLog(SPOKEN_JOB_CODES.has(e.code)
   ? t(e.code, ...Object.values(e.params || {}))
   : `${e.code} ${JSON.stringify(e.params)}`));

@@ -35,6 +35,11 @@ jobs:
           node --check src/core/runtime-components.js
           node --check src/renderer/renderer.js
 
+      - name: Unit Tests
+        # The two install -> Restore tests need the GPL OptiScaler payload
+        # (OPTI_ROOT) and skip here; everything else runs.
+        run: npm test
+
       - name: Build Standalone Packages
         run: npm run pack
         env:

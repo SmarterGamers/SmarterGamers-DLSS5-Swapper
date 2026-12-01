@@ -1,7 +1,7 @@
 {
   "name": "smartergamers-dlss5-swapper",
   "productName": "SmarterGamers DLSS 5 Swapper",
-  "version": "2.3.0",
+  "version": "2.4.0",
   "description": "Open-source DLSS 5 (Neural Rendering) manager and injection utility for PC games",
   "main": "main.js",
   "author": "SmarterGamers <support@smartergamers.com> (https://SmarterGamers.com)",
@@ -18,7 +18,8 @@
     "start": "electron .",
     "build": "electron-builder",
     "pack": "electron-builder --dir",
-    "dist": "electron-builder --win"
+    "dist": "electron-builder --win",
+    "test": "node --test \"test/*.test.js\""
   },
   "dependencies": {
     "extract-zip": "^2.0.1"
