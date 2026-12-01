@@ -197,13 +197,38 @@ function findAgilitySdk(gameDir, exeDir) {
     path.join(exeDir, 'D3D12Core.dll'),
     path.join(gameDir, 'D3D12Core.dll'),
     path.join(gameDir, 'D3D12', 'D3D12Core.dll'),
-    path.join(gameDir, 'D3D12', 'x64', 'D3D12Core.dll')
+    path.join(gameDir, 'D3D12', 'x64', 'D3D12Core.dll'),
+    // Xbox (GDK) builds ship it lower-case - Forza Horizon 6 has
+    // Content\d3d12\D3D12Core.dll - which only matters on a case-sensitive
+    // file system (Steam Play / Proton), where the names above miss it.
+    path.join(exeDir, 'd3d12', 'D3D12Core.dll'),
+    path.join(exeDir, 'd3d12', 'x64', 'D3D12Core.dll'),
+    path.join(gameDir, 'd3d12', 'D3D12Core.dll')
   ];
 
   for (const p of checkPaths) {
     if (fs.existsSync(p)) return p;
   }
   return null;
+}
+
+// The names Windows will load from the game's own folder in place of a system
+// DLL - which is what makes them proxy hooks. ReShade, OptiScaler, ASI loaders
+// and closed frame-generation unlockers (one sold as "rename it to version.dll
+// or dxgi.dll until the game starts") all ride on these.
+const PROXY_NAMES = /^(dxgi|version|winmm|dinput8|d3d11|d3d12|dbghelp|wininet|winhttp)\.dll$|\.asi$/i;
+
+// A proxy this app did not put there and that is not ReShade or Microsoft's own
+// copy. Such a file belongs to another mod: Crash Doctor names it and never
+// deletes it, because there is no backup of it to put back.
+function classifyProxy(gameDir, file, manifest) {
+  const rel = path.relative(gameDir, file);
+  const owned = Boolean(manifest?.added?.some(a => a.toLowerCase() === rel.toLowerCase()));
+  let reshade = false;
+  let microsoft = false;
+  try { reshade = pe.versionMentions(file, 'ReShade'); } catch {}
+  try { microsoft = !reshade && pe.versionMentions(file, 'Microsoft'); } catch {}
+  return { rel, owned, reshade, microsoft, foreign: !owned && !reshade && !microsoft };
 }
 
 /**
@@ -368,12 +393,17 @@ function diagnoseGame(gameDir, exePath) {
   let hasNativeSlDlssNr = false;
   let slDlssNrVersion = null;
   let hasDisabledLegacyModDir = false;
+  const foreignProxies = [];
 
   if (fs.existsSync(exeDir)) {
     try {
       const files = fs.readdirSync(exeDir);
       for (const file of files) {
         const lower = file.toLowerCase();
+        if (PROXY_NAMES.test(file)) {
+          const proxy = classifyProxy(gameDir, path.join(exeDir, file), manifest);
+          if (proxy.foreign) foreignProxies.push(proxy.rel);
+        }
         if (lower === 'dxgi.dll') {
           hasDxgi = true;
           try {
@@ -381,7 +411,10 @@ function diagnoseGame(gameDir, exePath) {
           } catch {
             isDxgiReShade = true;
           }
-          if (!isDxgiReShade && (manifest?.reshade?.installedByUs || manifest?.added?.some(a => a.toLowerCase().endsWith('dxgi.dll')) || agilitySdkPath)) {
+          // Ours (ReShade or OptiScaler) counts as the deadlocking hook. A dxgi.dll
+          // from another mod is reported below as a foreign proxy instead, so it
+          // is named but never deleted.
+          if (!isDxgiReShade && (manifest?.reshade?.installedByUs || manifest?.added?.some(a => a.toLowerCase().endsWith('dxgi.dll')))) {
             isDxgiReShade = true;
           }
         } else if (lower.endsWith('.addon64') || lower.endsWith('.addon')) {
@@ -441,6 +474,18 @@ function diagnoseGame(gameDir, exePath) {
       'DirectX 12 Agility SDK (D3D12Core.dll) deadlock with ReShade dxgi.dll hook during swapchain and command queue recreation.'
     );
     conflictingFiles.push(path.relative(gameDir, path.join(exeDir, 'dxgi.dll')));
+  }
+
+  // Check 1b: another mod's proxy DLL in an Agility SDK game. Same deadlock as
+  // check 1, from a file we do not own - the crash-at-launch reported with a
+  // frame-generation unlocker in Forza Horizon 6, which ships the Agility SDK
+  // (Content\d3d12\D3D12Core.dll). Reported only: removing it is the person's
+  // call, with that mod's own instructions.
+  const hasForeignProxyConflict = Boolean(agilitySdkPath && foreignProxies.length);
+  if (hasForeignProxyConflict) {
+    rootCauses.push(
+      `Another mod's proxy DLL (${foreignProxies.join(', ')}) is loaded into a DirectX 12 Agility SDK game (${path.relative(gameDir, agilitySdkPath)}). Proxy hooks in Agility SDK games are known to deadlock or crash at launch (DXGI_ERROR_DEVICE_HUNG). It was not installed by this app and is not removed automatically: remove or rename it, then start the game.`
+    );
   }
 
   // Check 2: Double ReShade Addon Conflict
@@ -526,6 +571,8 @@ function diagnoseGame(gameDir, exePath) {
       : (latestDump?.engineVersion ? `Unreal Engine ${latestDump.engineVersion.split('-')[0]}` : (agilitySdkPath ? 'Unreal Engine (D3D12 Agility SDK)' : null)),
     gpu: latestDump?.gpuBrand || null,
     hasAgilityConflict,
+    hasForeignProxyConflict,
+    foreignProxies,
     hasAddonConflict,
     hasDlssnrConflict,
     hasPreviewDlssIssue,
@@ -610,6 +657,8 @@ async function optimizeGame(gameDir, options = {}) {
   // Purge the conflicting files
   for (const name of filesToPurge) {
     const target = path.join(exeDir, name);
+    // A proxy from another mod has no backup here; deleting it would be final.
+    if (PROXY_NAMES.test(name) && fs.existsSync(target) && classifyProxy(gameDir, target, manifest).foreign) continue;
     if (fs.existsSync(target)) {
       try {
         fs.unlinkSync(target);
@@ -636,6 +685,7 @@ async function optimizeGame(gameDir, options = {}) {
   if (diagnosis?.conflictingFiles) {
     for (const rel of diagnosis.conflictingFiles) {
       const target = path.isAbsolute(rel) ? rel : path.join(gameDir, rel);
+      if (PROXY_NAMES.test(path.basename(target)) && fs.existsSync(target) && classifyProxy(gameDir, target, manifest).foreign) continue;
       if (fs.existsSync(target)) {
         try {
           fs.unlinkSync(target);
@@ -770,6 +820,8 @@ async function optimizeGame(gameDir, options = {}) {
 }
 
 module.exports = {
+  classifyProxy,
+  PROXY_NAMES,
   diagnoseGame,
   optimizeGame,
   optimizeDagorConfigBlk,

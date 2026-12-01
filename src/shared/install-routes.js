@@ -16,6 +16,24 @@
     if (!target.hasNativeDlss) return 'optiNeedsDlss';
     return null;
   }
+  // Frame generation for cards that NVIDIA's own DLSS-G refuses (RTX 20/30;
+  // RTX 40 already has 2x natively). OptiScaler catches the game's DLSS-G calls
+  // and generates the frame with XeSS FG or FSR FG instead, so only a game that
+  // already ships DLSS frame generation can take it - the hook has nothing to
+  // catch otherwise. Order matters: the reason a person can act on comes first.
+  function frameGenReason(target, api = target && target.api) {
+    if (!target || target.bitness !== 64 || target.emulator) return 'fgUnsupported';
+    // DLSS-G is a DirectX 12 feature; XeFG and FSR FG are DX12 outputs.
+    if (api !== 'dxgi' || target.apiLabel !== 'DirectX 12') return 'fgUnsupported';
+    // A hard stop, never a consent dialog: a proxy DLL in an anti-cheat game is
+    // how accounts get banned, and frame generation is not worth that.
+    if (target.antiCheatWarning || target.hasAntiCheat) return 'fgAntiCheat';
+    // The Agility SDK + dxgi.dll proxy deadlock (DXGI_ERROR_DEVICE_HUNG) that
+    // Crash Doctor diagnoses - the same crash-at-launch seen in Forza Horizon 6.
+    if (target.hasAgilitySdk) return 'fgAgilityIncompatible';
+    if (!target.hasNativeDlssg) return 'fgNeedsDlssg';
+    return null;
+  }
   function routesFor(target, api = target && target.api) {
     if (!target || ![32, 64].includes(target.bitness)) return [];
     if (api === 'd3d10' || (api === 'dxgi' && target.apiLabel === 'DirectX 10')) return [];
@@ -41,6 +59,7 @@
     const routes = target.bitness === 32 || target.emulator || target.apiLabel !== 'DirectX 12' ? ['feeder'] : ['native', 'feeder'];
     if (target.hasNativeDlss) routes.unshift('pure-native');
     if (!optiReason(target, api)) routes.push('optiscaler');
+    if (!frameGenReason(target, api)) routes.push('framegen');
     // #251. The DLSS Tool hooks Present, and its own description says what that
     // covers: "Present supports D3D9, D3D11, and D3D12 presentation. D3D9 and
     // D3D11 use a same-adapter, device-only D3D12 endpoint." So DX11 is offered
@@ -58,7 +77,7 @@
       ? 'pure-native' : nativeDlss ? 'pure-native' : 'feeder';
     return routes.includes(wanted) ? wanted : (routes[0] || null);
   }
-  const api = { routesFor, recommendedRoute, nativeDlssPresent, optiReason };
+  const api = { routesFor, recommendedRoute, nativeDlssPresent, optiReason, frameGenReason };
   if (typeof module !== 'undefined' && module.exports) module.exports = api;
   else root.installRoutes = api;
 })(typeof window !== 'undefined' ? window : globalThis);

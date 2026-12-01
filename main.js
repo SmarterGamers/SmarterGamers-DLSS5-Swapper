@@ -33,6 +33,7 @@ const launchSwitch = require('./src/core/launch-switch');
 const cloudMode = require('./src/core/cloud-mode');
 const { projectUrl } = require('./src/core/project-links');
 const optiscaler = require('./src/core/optiscaler');
+const framegen = require('./src/core/framegen');
 const { missingPayload } = require('./src/core/payload-guidance');
 const backends = require('./src/core/backend-manager');
 const journal = require('./src/core/file-journal');
@@ -1556,6 +1557,23 @@ ipcMain.handle('set-optiscaler-build', (_event, dir, version) => {
   return chosen;
 });
 
+// XeSS FG or FSR FG, per game. Only the names framegen.js knows are kept.
+ipcMain.handle('framegen-output', (_event, dir) => ({
+  outputs: Object.entries(framegen.OUTPUTS).map(([value, o]) => ({ value, label: o.label })),
+  current: framegen.outputFor((loadState().frameGenOutput || {})[path.resolve(String(dir || '')).toLowerCase()])
+}));
+ipcMain.handle('set-framegen-output', (_event, dir, value) => {
+  if (typeof dir !== 'string' || !dir) return null;
+  const state = loadState();
+  const key = path.resolve(dir).toLowerCase();
+  const chosen = framegen.outputFor(value);
+  const map = { ...(state.frameGenOutput || {}) };
+  if (chosen === framegen.DEFAULT_OUTPUT) delete map[key]; else map[key] = chosen;
+  state.frameGenOutput = map;
+  saveState(state);
+  return chosen;
+});
+
 ipcMain.handle('addons', () => addonLibrary());
 
 // Switching one on leaves the others alone. The single exception is a build
@@ -1852,6 +1870,7 @@ ipcMain.handle('details', async (_event, dir) => {
     installedExe: scan.install && scan.install.exe,
     previousReShadeRoute: scan.install && scan.install.previousReShadeRoute,
     optiscaler: scan.install && scan.install.optiscaler,
+    frameGen: scan.install && scan.install.frameGen,
     recommendedRoute: installRoutes.recommendedRoute(scan),
     exes: scan.exeCandidates.map((e) => ({
       rel: e.rel, path: e.path, apiLabel: e.apiLabel, api: e.api,
@@ -1860,11 +1879,13 @@ ipcMain.handle('details', async (_event, dir) => {
       installIssue: compatibility.targetIssue(dir, e.path),
       antiCheatWarning: compatibility.hasAntiCheat(dir, e.path),
       hasNativeDlss,
+      hasNativeDlssg: Boolean(e.hasNativeDlssg),
+      hasAgilitySdk: Boolean(e.hasAgilitySdk),
       apiOverride: apiPreference(state, dir, e.path),
       reshadeProxy: reshadeProxyPreference(state, dir, e.path),
       launchSwitch: launchSwitch.forGame(dir, e.path, (lastGames.find((game) => keyFor(game.dir) === keyFor(dir)) || {}).launcher),
       apiChoices: e.apiChoices || [{ api: e.api, label: e.apiLabel }],
-      routes: installRoutes.routesFor({ ...e, hasNativeDlss })
+      routes: installRoutes.routesFor({ ...e, hasNativeDlss, antiCheatWarning: compatibility.hasAntiCheat(dir, e.path) })
     })),
     files,
     currentDlss: scan.primaryDlss ? {
@@ -1876,7 +1897,9 @@ ipcMain.handle('details', async (_event, dir) => {
     reshade: scan.reshade,
     hasBackup: scan.hasBackup || fs.existsSync(journal.pendingPath(dir)),
     newDlss: detailsPayload && detailsPayload.source ? detailsPayload.source.dlssVersion : null,
-    crashDiagnosis: crashDoctor.diagnoseGame(dir)
+    // With the executable, so games whose exe sits in a subfolder (Xbox
+    // Content\, Unreal Binaries\Win64) are checked where their DLLs load.
+    crashDiagnosis: crashDoctor.diagnoseGame(dir, scan.chosen?.path)
   };
 });
 
@@ -1945,10 +1968,16 @@ ipcMain.handle('install', (event, dir, exePath, requestedRoute, requestedApi) =>
   const target = renderingApi.effective(detected, selection);
   compatibility.assertSafeTarget(dir, target.path);
   target.hasNativeDlss = installRoutes.nativeDlssPresent(scan);
+  target.hasAntiCheat = compatibility.hasAntiCheat(dir, target.path);
   const api = target.api;
   const availableRoutes = installRoutes.routesFor(target, api);
   if (requestedRoute === 'optiscaler' && !availableRoutes.includes('optiscaler')) {
     return { ok: false, code: installRoutes.optiReason(target, api) || 'optiUnsupported' };
+  }
+  // Never fall back to another route when frame generation was asked for and
+  // refused: the person would get a different mod than the one they picked.
+  if (requestedRoute === 'framegen' && !availableRoutes.includes('framegen')) {
+    return { ok: false, code: installRoutes.frameGenReason(target, api) || 'fgUnsupported' };
   }
   if (!availableRoutes.length) return { ok: false, code: 'unsupportedRendererHint', message: 'This rendering API is not supported. Select the game’s DirectX 11 mode where available.' };
   const recommendedRoute = installRoutes.recommendedRoute(scan, target);
@@ -1996,6 +2025,28 @@ ipcMain.handle('install', (event, dir, exePath, requestedRoute, requestedApi) =>
 
   let optiRoot = null;
   let optiVersion = null;
+  const frameGenOutput = framegen.outputFor((loadState().frameGenOutput || {})[path.resolve(dir).toLowerCase()]);
+  if (route === 'framegen') {
+    optiscaler.checkConflicts(dir, target.path, old, api);
+    const gpu = await guards.gpuInfo();
+    // RTX 40 and 50 run NVIDIA's own DLSS frame generation; this route is for
+    // the cards it refuses. Said, never enforced - the person decides.
+    const nativeCapable = Array.isArray(gpu) && gpu.some(g => /\bRTX\s*(40|50)\d{2}\b/i.test(g.name));
+    const confirmation = await dialog.showMessageBox(win, {
+      type: 'question', title: featureText('backendFrameGen'),
+      message: featureText('fgConfirm', framegen.OUTPUTS[frameGenOutput].label),
+      detail: [gpu ? gpu.map(g => `${g.name} — ${g.driver}`).join('\n') : null,
+        nativeCapable ? featureText('fgNativeCapable') : null,
+        featureText('fgHint')].filter(Boolean).join('\n\n'),
+      buttons: [featureText('installFrameGen'), featureText('cancel')], defaultId: 0, cancelId: 1
+    });
+    if (confirmation.response !== 0) return { ok: false, cancelled: true };
+    send({ code: 'optiDownloading', params: {} });
+    optiVersion = framegen.FG_RELEASE_VERSION;
+    try { optiRoot = await optiscaler.ensureOptiScaler(app.getPath('userData'), optiVersion); }
+    catch (err) { return { ok: false, code: componentCode(err, 'errOptiDownload'), message: err.message }; }
+    send({ code: 'optiVerified', params: { version: optiVersion } });
+  }
   if (route === 'optiscaler') {
     optiscaler.checkConflicts(dir, target.path, old, api);
     if (api === 'vulkan' && await vulkanLayer.existing(vulkanLayer.defaultRunner)) return { ok: false, code: 'errOptiVulkanLayer' };
@@ -2108,7 +2159,7 @@ ipcMain.handle('install', (event, dir, exePath, requestedRoute, requestedApi) =>
         // indistinguishable from a bug.
         // The one reason that applies, in words: "does not attach on
         // renodx/DirectX 11" read as a fault on every route (#338).
-        const why = target.bitness !== 64 ? 'bits' : route === 'renodx' ? 'multipass' : route === 'optiscaler' ? 'optiscaler' : 'api';
+        const why = target.bitness !== 64 ? 'bits' : route === 'renodx' ? 'multipass' : (route === 'optiscaler' || route === 'framegen') ? 'optiscaler' : 'api';
         send({ code: 'overlayNotForRoute', params: { why, api: target.apiLabel || target.api } });
       }
     } catch (error) {
@@ -2136,6 +2187,9 @@ ipcMain.handle('install', (event, dir, exePath, requestedRoute, requestedApi) =>
       source: p.source,
       optiRoot,
       optiVersion,
+      output: frameGenOutput,
+      hasAgilitySdk: Boolean(target.hasAgilitySdk),
+      hasNativeDlssg: Boolean(target.hasNativeDlssg),
       companions,
       reshadeSetup: p.reshadeSetup,
       setupRunner: proton ? createSetupRunner(proton) : undefined,
@@ -2143,7 +2197,7 @@ ipcMain.handle('install', (event, dir, exePath, requestedRoute, requestedApi) =>
       // DirectX 11 (#328) and the wrapped DirectX 8/9 titles that become
       // DirectX 11 inside dgVoodoo (#343). Not DirectX 12, which never loads
       // d3d11.dll, and not OptiScaler, which has no ReShade of its own.
-      reshadeProxy: ['dxgi', 'd3d8', 'd3d9', 'ddraw'].includes(api) && target.apiLabel !== 'DirectX 12' && route !== 'optiscaler'
+      reshadeProxy: ['dxgi', 'd3d8', 'd3d9', 'ddraw'].includes(api) && target.apiLabel !== 'DirectX 12' && route !== 'optiscaler' && route !== 'framegen'
         ? reshadeProxyPreference(loadState(), dir, target.path) : 'dxgi',
       installReShade: true,
       addMissingDlss: true,

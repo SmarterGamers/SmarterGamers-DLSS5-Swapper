@@ -334,7 +334,7 @@
     const route = pick ? selectedRoute(d, pick, dir) : null;
     const routeName = route === 'optiscaler' ? 'OptiScaler' : route === 'renodx' ? 'RenoDX'
       : route === 'feeder' ? 'Feeder' : route === 'native' ? 'Native' : '—';
-    const backend = d.installedRoute === 'optiscaler' ? 'OptiScaler DLSS-NR' : d.installedRoute ? 'ReShade' : t('none');
+    const backend = d.installedRoute === 'optiscaler' ? 'OptiScaler DLSS-NR' : d.installedRoute === 'framegen' ? 'OptiScaler Frame Generation' : d.installedRoute ? 'ReShade' : t('none');
     const size = pick && pick.size ? `${Math.round(pick.size / 1048576)} MB` : null;
     const exeName = pick ? pick.rel.split(/[\\/]/).pop() : null;
     const exeMeta = [api && api.label, pick && pick.bitness ? `${pick.bitness}-bit` : null, size].filter(Boolean).join(' — ');

@@ -652,7 +652,10 @@ async function scanGame(gameDir) {
                 fs.existsSync(path.join(exeDir, 'D3D12Core.dll')))) ||
     fs.existsSync(path.join(gameDir, 'D3D12Core.dll')) ||
     fs.existsSync(path.join(gameDir, 'D3D12', 'D3D12Core.dll')) ||
-    fs.existsSync(path.join(gameDir, 'D3D12', 'x64', 'D3D12Core.dll'))
+    fs.existsSync(path.join(gameDir, 'D3D12', 'x64', 'D3D12Core.dll')) ||
+    // Lower-case folder (Xbox GDK builds) on a case-sensitive file system.
+    (exeDir && (fs.existsSync(path.join(exeDir, 'd3d12', 'D3D12Core.dll')) ||
+                fs.existsSync(path.join(exeDir, 'd3d12', 'x64', 'D3D12Core.dll'))))
   );
   if (chosen) chosen.hasAgilitySdk = hasAgilitySdk;
   for (const cand of exeCandidates) cand.hasAgilitySdk = hasAgilitySdk;
@@ -684,6 +687,7 @@ async function scanGame(gameDir) {
         exe: data.game && data.game.exe,
         previousReShadeRoute: data.previousReShadeRoute || null,
         optiscaler: data.route === 'optiscaler' ? data.optiscaler : null,
+        frameGen: data.route === 'framegen' ? data.frameGen || null : null,
         added: Array.isArray(data.added) ? data.added.filter(item => typeof item === 'string') : [],
         vulkanLayer: data.vulkanLayer || null
       };
@@ -711,13 +715,21 @@ async function scanGame(gameDir) {
     streamlineFiles.some(f => /^sl\.dlss_nr\.dll$/i.test(f.name)) &&
     dlssFiles.some(f => /^nvngx_dlssnr\.dll$/i.test(f.name))
   );
+  // The game's own DLSS frame generation: the Streamline plugin or NVIDIA's
+  // DLSS-G runtime, and not one this app put there. The frame-generation route
+  // hooks these calls, so a copy we added would prove nothing.
+  const ours = new Set(((install && install.added) || []).map(item => item.replace(/\\/g, '/').toLowerCase()));
+  const hasNativeDlssg = [...streamlineFiles, ...dlssFiles].some(f =>
+    /^(sl\.dlss_g|nvngx_dlssg)\.dll$/i.test(f.name) && !ours.has(String(f.rel || '').replace(/\\/g, '/').toLowerCase()));
   if (chosen) {
     chosen.hasNativeDlss = hasNativeDlss;
     chosen.hasNativeDlss5 = hasNativeDlss5;
+    chosen.hasNativeDlssg = hasNativeDlssg;
   }
   for (const cand of exeCandidates) {
     cand.hasNativeDlss = hasNativeDlss;
     cand.hasNativeDlss5 = hasNativeDlss5;
+    cand.hasNativeDlssg = hasNativeDlssg;
   }
   let reshade = chosen ? inspectReShade(path.dirname(chosen.path)) : inspectReShade(gameDir);
   if (!reshade.installed && install && install.vulkanLayer &&
@@ -736,6 +748,7 @@ async function scanGame(gameDir) {
     hasAgilitySdk,
     hasNativeDlss,
     hasNativeDlss5,
+    hasNativeDlssg,
     emulator: chosen ? chosen.emulator : null,
     dlssFiles,
     primaryDlss,

@@ -130,6 +130,17 @@ const catalog = {
     "cancel": "Cancel",
     "antiCheatContinue": "I understand the risks — Install anyway",
     "optiConfirm": "Install the optional OptiScaler DLSS-NR backend for this game?",
+    "backendFrameGen": "Frame Generation (RTX 20/30/40)",
+    "installFrameGen": "Install Frame Generation",
+    "fFgOutput": "Frame generator",
+    "fgConfirm": "Turn on {0} for this game?",
+    "fgHint": "For RTX 20 / 30 / 40 cards. OptiScaler takes the game's own DLSS frame generation and makes the extra frame with XeSS FG or FSR FG, which run on any DirectX 12 GPU. 2x only. The game keeps its own DLSS upscaler. In game: turn DLSS Frame Generation on. Restore originals removes every file this adds.",
+    "fgNativeCapable": "Your card runs NVIDIA's own DLSS frame generation. Use the game's built-in setting first; this route is meant for cards NVIDIA's version refuses.",
+    "fgUnsupported": "Frame Generation is offered only for 64-bit DirectX 12 games.",
+    "fgAntiCheat": "Frame Generation is blocked on games with anti-cheat. A modified DLL in an anti-cheat game can get an account banned; there is no override.",
+    "fgAgilityIncompatible": "This game ships the DirectX 12 Agility SDK (D3D12Core.dll). A dxgi.dll proxy deadlocks it at launch (DXGI_ERROR_DEVICE_HUNG), so Frame Generation is not offered here.",
+    "fgNeedsDlssg": "Frame Generation needs a game that already ships DLSS Frame Generation (sl.dlss_g.dll or nvngx_dlssg.dll). None was found in this game.",
+    "frameGenInstalled": "Frame Generation installed: {0}. Turn DLSS Frame Generation on in the game's settings.",
     "runtimeDownload": "Open official Microsoft download"
   },
   "ar": {

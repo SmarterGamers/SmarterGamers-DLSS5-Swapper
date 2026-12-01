@@ -69,6 +69,8 @@ contextBridge.exposeInMainWorld('lab', {
   driverNeuralFault: () => ipcRenderer.invoke('driver-neural-fault'),
   optiscalerBuilds: (dir) => ipcRenderer.invoke('optiscaler-builds', dir),
   setOptiscalerBuild: (dir, version) => ipcRenderer.invoke('set-optiscaler-build', dir, version),
+  frameGenOutput: (dir) => ipcRenderer.invoke('framegen-output', dir),
+  setFrameGenOutput: (dir, value) => ipcRenderer.invoke('set-framegen-output', dir, value),
   acknowledgeDriver: (names) => ipcRenderer.invoke('acknowledge-driver', names),
   setTrayLabels: (labels) => ipcRenderer.invoke('set-tray-labels', labels),
   setAutoScanDrives: (enabled) => ipcRenderer.invoke('set-auto-scan-drives', enabled),

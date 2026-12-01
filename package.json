@@ -18,7 +18,8 @@
     "start": "electron .",
     "build": "electron-builder",
     "pack": "electron-builder --dir",
-    "dist": "electron-builder --win"
+    "dist": "electron-builder --win",
+    "test": "node --test \"test/*.test.js\""
   },
   "dependencies": {
     "extract-zip": "^2.0.1"
