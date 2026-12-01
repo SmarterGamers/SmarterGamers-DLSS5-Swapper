@@ -20,11 +20,12 @@ try {
 } catch {
     Write-Warning "Could not fetch release metadata from GitHub API. Falling back to default release..."
     $release = @{
-        tag_name = "v2.3.0"
+        tag_name = "v2.4.0"
         assets = @(
             @{
-                name = "SmarterGamers.DLSS.5.Swapper.Setup.2.3.0.exe"
-                browser_download_url = "https://github.com/$repo/releases/download/v2.3.0/SmarterGamers.DLSS.5.Swapper.Setup.2.3.0.exe"
+                name = "SmarterGamers.DLSS.5.Swapper.Setup.2.4.0.exe"
+                browser_download_url = "https://github.com/$repo/releases/download/v2.4.0/SmarterGamers.DLSS.5.Swapper.Setup.2.4.0.exe"
+                digest = "sha256:fbe5eb15deab702c9ddd4b74a67589a537772bca6d39ab03b8ce51236cd2feb1"
             }
         )
     }
@@ -49,6 +50,21 @@ $webClient.Headers.Add("User-Agent", "SmarterGamers-Installer")
 $webClient.DownloadFile($downloadUrl, $tempFile)
 
 Write-Host "Download complete. File size: $([math]::Round((Get-Item $tempFile).Length / 1MB, 2)) MB" -ForegroundColor Green
+
+# Verify the download against the SHA-256 GitHub records for the release asset.
+# A mismatch means the file is not the one that was published: never run it.
+$expected = $null
+if ($installerAsset.digest -and "$($installerAsset.digest)" -match '^sha256:([0-9a-fA-F]{64})$') { $expected = $Matches[1].ToLower() }
+if ($expected) {
+    $actual = (Get-FileHash -Algorithm SHA256 -Path $tempFile).Hash.ToLower()
+    if ($actual -ne $expected) {
+        Remove-Item $tempFile -Force -ErrorAction SilentlyContinue
+        throw "Checksum mismatch for $($installerAsset.name): expected $expected, got $actual. The download was deleted and nothing was installed."
+    }
+    Write-Host "SHA-256 verified: $actual" -ForegroundColor Green
+} else {
+    Write-Warning "GitHub returned no SHA-256 for this asset, so the download could not be verified."
+}
 
 Write-Host "[3/3] Installing SmarterGamers DLSS 5 Swapper..." -ForegroundColor Cyan
 $proc = Start-Process -FilePath $tempFile -ArgumentList "/S" -PassThru -Wait
