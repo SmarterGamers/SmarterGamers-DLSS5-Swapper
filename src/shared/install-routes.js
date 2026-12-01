@@ -55,8 +55,13 @@
       return list;
     }
     if (api !== 'dxgi') return [];
-    if (target.hasAgilitySdk && target.hasNativeDlss) {
-      return ['pure-native'];
+    // An Agility SDK game takes no proxy route at all: the installer refuses every
+    // one of them there (backend-manager), and Frame Generation crashed Forza
+    // Horizon 6 with both outputs. Swapping the game's own DLSS file is the only
+    // safe change, so a game without DLSS gets nothing rather than routes the
+    // installer would then refuse (Hood Warfare 2, Microsoft Jewel).
+    if (target.hasAgilitySdk) {
+      return target.hasNativeDlss ? ['pure-native'] : [];
     }
     const routes = target.bitness === 32 || target.emulator || target.apiLabel !== 'DirectX 12' ? ['feeder'] : ['native', 'feeder'];
     if (target.hasNativeDlss) routes.unshift('pure-native');
