@@ -227,6 +227,15 @@ test('"DirectX 11/12" (Xbox builds) counts as DX12 only when the game ships DLSS
   assert.strictEqual(routes.frameGenReason({ ...DX12, apiLabel: 'DirectX 11/12', hasNativeDlssg: false }), 'fgUnsupported');
 });
 
+test('Agility SDK game without DLSS: no routes at all (the installer would refuse every one)', () => {
+  const t = { bitness: 64, api: 'dxgi', apiLabel: 'DirectX 12', hasAgilitySdk: true, hasNativeDlss: false };
+  assert.deepStrictEqual(routes.routesFor(t), []);
+  assert.deepStrictEqual(routes.routesFor({ ...t, hasNativeDlss: true }), ['pure-native']);
+  assert.deepStrictEqual(routes.routesFor({ ...t, hasNativeDlss: true, hasNativeDlssg: true }), ['pure-native']);
+  // Non-Agility DX12 games are unchanged.
+  assert.ok(routes.routesFor({ ...t, hasAgilitySdk: false }).includes('native'));
+});
+
 test('Crash Doctor flags DLSS 310.9.1 only with evidence: Streamline 2.11 AND a driver timeout after the DLL landed', () => {
   const pe = require('../src/core/pe');
   const realGetVersion = pe.getFileVersion;

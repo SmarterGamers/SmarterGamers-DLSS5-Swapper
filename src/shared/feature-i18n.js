@@ -141,6 +141,7 @@ const catalog = {
     "fgAgilityIncompatible": "This game ships the DirectX 12 Agility SDK (D3D12Core.dll). A dxgi.dll proxy deadlocks it at launch (DXGI_ERROR_DEVICE_HUNG), so Frame Generation is not offered here.",
     "fgNeedsDlssg": "Frame Generation needs a game that already ships DLSS Frame Generation (sl.dlss_g.dll or nvngx_dlssg.dll). None was found in this game.",
     "frameGenInstalled": "Frame Generation installed: {0}. Turn DLSS Frame Generation on in the game's settings.",
+    "agilityNoRoutes": "This game ships the DirectX 12 Agility SDK (D3D12Core.dll) and no DLSS of its own. Proxy DLLs (ReShade, OptiScaler, frame generation) crash or freeze these games at launch, so there is nothing safe to install here.",
     "runtimeDownload": "Open official Microsoft download"
   },
   "ar": {

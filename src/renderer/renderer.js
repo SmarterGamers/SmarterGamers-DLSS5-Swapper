@@ -839,7 +839,8 @@ function installOptions(d, pick, dir) {
   const apiHint = `<div class="emu-note" id="apiHint"><span>${t('apiOverrideHint')}</span>${launchHint}${api.api === 'vulkan' && !opti ? `<span>${t('apiVulkanHint')}</span>` : ''}</div>`;
   // Keep the picker available even when automatic detection yields DX10 or an
   // unsupported renderer. Otherwise the user cannot correct that detection.
-  if (!routes.length) return `<div class="install-options" data-title="${esc(t('sheetSetup'))}">${apiField}</div>${notesBox([apiHint, `<div class="emu-note">${t('unsupportedRendererHint')}</div>`, warning], Boolean(warning))}`;
+  const noRouteHint = effectiveTarget && effectiveTarget.hasAgilitySdk && api.api === 'dxgi' ? 'agilityNoRoutes' : 'unsupportedRendererHint';
+  if (!routes.length) return `<div class="install-options" data-title="${esc(t('sheetSetup'))}">${apiField}</div>${notesBox([apiHint, `<div class="emu-note">${t(noRouteHint)}</div>`, warning], Boolean(warning))}`;
   return `
     <div class="install-options" data-title="${esc(t('sheetSetup'))}">
       ${apiField}
