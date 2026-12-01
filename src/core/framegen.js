@@ -80,7 +80,8 @@ function assertEligible(config) {
   if (compatibility.hasAntiCheat(config.gameDir, config.exePath) && config.antiCheatAcknowledged !== true) {
     throw fail('errAntiCheatConsent');
   }
-  if (config.api !== 'dxgi' || config.apiLabel !== 'DirectX 12' || config.bitness !== 64) throw fail('fgUnsupported');
+  const dx12 = config.apiLabel === 'DirectX 12' || (config.apiLabel === 'DirectX 11/12' && config.hasNativeDlssg);
+  if (config.api !== 'dxgi' || !dx12 || config.bitness !== 64) throw fail('fgUnsupported');
   if (config.hasAgilitySdk) throw fail('fgAgilityIncompatible');
   if (!config.hasNativeDlssg) throw fail('fgNeedsDlssg');
 }

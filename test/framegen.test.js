@@ -209,3 +209,20 @@ test('Crash Doctor: no Agility SDK, no foreign-proxy conflict; our own files are
   assert.deepStrictEqual(diag.foreignProxies, ['version.dll']);
   assert.strictEqual(crashDoctor.classifyProxy(dir, path.join(dir, 'dxgi.dll'), { added: ['dxgi.dll'] }).foreign, false);
 });
+
+test('Agility SDK found in every layout real games use (incl. Battlefield 6 x64\\)', () => {
+  const { agilitySdkPath } = require('../src/core/agility-sdk');
+  for (const rel of ['D3D12Core.dll', 'D3D12/D3D12Core.dll', 'D3D12/x64/D3D12Core.dll', 'd3d12/D3D12Core.dll', 'x64/D3D12Core.dll']) {
+    const dir = tmpGame({ 'Bin/Game.exe': 'MZ', ['Bin/' + rel]: 'agility' });
+    assert.ok(agilitySdkPath(dir, path.join(dir, 'Bin')), rel + ' beside the exe');
+  }
+  const bf6 = tmpGame({ 'bf6.exe': 'MZ', 'x64/D3D12Core.dll': 'agility' });
+  assert.ok(agilitySdkPath(bf6, bf6), 'BF6 layout');
+  assert.strictEqual(agilitySdkPath(tmpGame({ 'Game.exe': 'MZ' }), null), null);
+});
+
+test('"DirectX 11/12" (Xbox builds) counts as DX12 only when the game ships DLSS-G', () => {
+  assert.strictEqual(routes.frameGenReason({ ...DX12, apiLabel: 'DirectX 11/12' }), null);
+  assert.strictEqual(routes.frameGenReason({ ...DX12, apiLabel: 'DirectX 11/12', hasAgilitySdk: true }), 'fgAgilityIncompatible');
+  assert.strictEqual(routes.frameGenReason({ ...DX12, apiLabel: 'DirectX 11/12', hasNativeDlssg: false }), 'fgUnsupported');
+});

@@ -646,17 +646,7 @@ async function scanGame(gameDir) {
   const primaryDlss = selectPrimaryDlss(dlssFiles, chosen);
 
   const exeDir = chosen ? path.dirname(chosen.path) : gameDir;
-  const hasAgilitySdk = Boolean(
-    (exeDir && (fs.existsSync(path.join(exeDir, 'D3D12', 'x64', 'D3D12Core.dll')) ||
-                fs.existsSync(path.join(exeDir, 'D3D12', 'D3D12Core.dll')) ||
-                fs.existsSync(path.join(exeDir, 'D3D12Core.dll')))) ||
-    fs.existsSync(path.join(gameDir, 'D3D12Core.dll')) ||
-    fs.existsSync(path.join(gameDir, 'D3D12', 'D3D12Core.dll')) ||
-    fs.existsSync(path.join(gameDir, 'D3D12', 'x64', 'D3D12Core.dll')) ||
-    // Lower-case folder (Xbox GDK builds) on a case-sensitive file system.
-    (exeDir && (fs.existsSync(path.join(exeDir, 'd3d12', 'D3D12Core.dll')) ||
-                fs.existsSync(path.join(exeDir, 'd3d12', 'x64', 'D3D12Core.dll'))))
-  );
+  const hasAgilitySdk = Boolean(require('./agility-sdk').agilitySdkPath(gameDir, exeDir));
   if (chosen) chosen.hasAgilitySdk = hasAgilitySdk;
   for (const cand of exeCandidates) cand.hasAgilitySdk = hasAgilitySdk;
   // When nothing turned up, say which kind of folder this actually is instead

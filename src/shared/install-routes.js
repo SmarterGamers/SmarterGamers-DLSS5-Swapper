@@ -23,8 +23,11 @@
   // catch otherwise. Order matters: the reason a person can act on comes first.
   function frameGenReason(target, api = target && target.api) {
     if (!target || target.bitness !== 64 || target.emulator) return 'fgUnsupported';
-    // DLSS-G is a DirectX 12 feature; XeFG and FSR FG are DX12 outputs.
-    if (api !== 'dxgi' || target.apiLabel !== 'DirectX 12') return 'fgUnsupported';
+    // DLSS-G is a DirectX 12 feature; XeFG and FSR FG are DX12 outputs. A game
+    // detected as "DirectX 11/12" (Xbox builds) that ships DLSS-G is running
+    // DX12 whenever frame generation is on, so it counts.
+    const dx12 = target.apiLabel === 'DirectX 12' || (target.apiLabel === 'DirectX 11/12' && target.hasNativeDlssg);
+    if (api !== 'dxgi' || !dx12) return 'fgUnsupported';
     // Anti-cheat is not a reason here: it is warned about, loudly, and the
     // person decides - the same consent every other route asks for.
     // The Agility SDK + dxgi.dll proxy deadlock (DXGI_ERROR_DEVICE_HUNG) that

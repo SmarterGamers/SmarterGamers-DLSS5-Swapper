@@ -191,25 +191,7 @@ function findCrashDumps(gameDir, exePath) {
  * Checks for D3D12 Agility SDK in or below game directory
  */
 function findAgilitySdk(gameDir, exeDir) {
-  const checkPaths = [
-    path.join(exeDir, 'D3D12', 'x64', 'D3D12Core.dll'),
-    path.join(exeDir, 'D3D12', 'D3D12Core.dll'),
-    path.join(exeDir, 'D3D12Core.dll'),
-    path.join(gameDir, 'D3D12Core.dll'),
-    path.join(gameDir, 'D3D12', 'D3D12Core.dll'),
-    path.join(gameDir, 'D3D12', 'x64', 'D3D12Core.dll'),
-    // Xbox (GDK) builds ship it lower-case - Forza Horizon 6 has
-    // Content\d3d12\D3D12Core.dll - which only matters on a case-sensitive
-    // file system (Steam Play / Proton), where the names above miss it.
-    path.join(exeDir, 'd3d12', 'D3D12Core.dll'),
-    path.join(exeDir, 'd3d12', 'x64', 'D3D12Core.dll'),
-    path.join(gameDir, 'd3d12', 'D3D12Core.dll')
-  ];
-
-  for (const p of checkPaths) {
-    if (fs.existsSync(p)) return p;
-  }
-  return null;
+  return require('./agility-sdk').agilitySdkPath(gameDir, exeDir);
 }
 
 // The names Windows will load from the game's own folder in place of a system
