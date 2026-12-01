@@ -91,10 +91,6 @@ async function install(config, log = () => {}) {
   // and the first write is the backup folder - which failed as a bare EPERM
   // before anything useful was said. Asked once, up front, in words.
   if (!core.canWrite(config.gameDir)) throw Object.assign(new Error('errNoWriteAccess'), { code: 'errNoWriteAccess' });
-  // Frame generation has no consent override: refused outright on anti-cheat.
-  if (config.route === 'framegen' && compatibility.hasAntiCheat(config.gameDir, config.exePath)) {
-    throw Object.assign(new Error('fgAntiCheat'), { code: 'fgAntiCheat' });
-  }
   compatibility.assertAntiCheatConsent(config.gameDir, config.exePath, config.antiCheatAcknowledged);
   const old = readManifest(config.gameDir);
   const changed = old && (old.route !== config.route || old.game.api !== config.api ||

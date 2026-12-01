@@ -75,8 +75,11 @@ function copyPlan(root, api) {
 // Read-only. Every reason a game cannot take this route, checked against the
 // files on disk rather than against what the sheet believed.
 function assertEligible(config) {
-  // Hard stop: there is no consent override for this route.
-  if (compatibility.hasAntiCheat(config.gameDir, config.exePath)) throw fail('fgAntiCheat');
+  // Anti-cheat: allowed, but only after the person accepted the warning for
+  // this install. Checked here too, so no caller can skip the question.
+  if (compatibility.hasAntiCheat(config.gameDir, config.exePath) && config.antiCheatAcknowledged !== true) {
+    throw fail('errAntiCheatConsent');
+  }
   if (config.api !== 'dxgi' || config.apiLabel !== 'DirectX 12' || config.bitness !== 64) throw fail('fgUnsupported');
   if (config.hasAgilitySdk) throw fail('fgAgilityIncompatible');
   if (!config.hasNativeDlssg) throw fail('fgNeedsDlssg');

@@ -2032,10 +2032,14 @@ ipcMain.handle('install', (event, dir, exePath, requestedRoute, requestedApi) =>
     // RTX 40 and 50 run NVIDIA's own DLSS frame generation; this route is for
     // the cards it refuses. Said, never enforced - the person decides.
     const nativeCapable = Array.isArray(gpu) && gpu.some(g => /\bRTX\s*(40|50)\d{2}\b/i.test(g.name));
+    // The generic anti-cheat warning was already accepted above; say once more,
+    // in the frame-generation dialog itself, what that acceptance covers.
+    const antiCheatNote = antiCheatAcknowledged ? featureText('fgAntiCheat') : null;
     const confirmation = await dialog.showMessageBox(win, {
       type: 'question', title: featureText('backendFrameGen'),
       message: featureText('fgConfirm', framegen.OUTPUTS[frameGenOutput].label),
       detail: [gpu ? gpu.map(g => `${g.name} — ${g.driver}`).join('\n') : null,
+        antiCheatNote,
         nativeCapable ? featureText('fgNativeCapable') : null,
         featureText('fgHint')].filter(Boolean).join('\n\n'),
       buttons: [featureText('installFrameGen'), featureText('cancel')], defaultId: 0, cancelId: 1

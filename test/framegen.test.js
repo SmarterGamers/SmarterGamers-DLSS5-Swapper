@@ -1,5 +1,5 @@
 'use strict';
-// Frame generation route (RTX 20/30/40), its anti-cheat hard stop, and Crash
+// Frame generation route (RTX 20/30/40), its anti-cheat warning, and Crash
 // Doctor's foreign-proxy check. Run: npm test
 //
 // The end-to-end install test needs the real, verified OptiScaler 0.8.92 build
@@ -32,12 +32,15 @@ test('frame gen refusal reasons, most actionable first', () => {
   assert.strictEqual(routes.frameGenReason({ ...DX12, emulator: { key: 'x' } }), 'fgUnsupported');
   assert.strictEqual(routes.frameGenReason({ ...DX12, api: 'vulkan', apiLabel: 'Vulkan' }), 'fgUnsupported');
   assert.strictEqual(routes.frameGenReason({ ...DX12, hasAgilitySdk: true }), 'fgAgilityIncompatible');
-  // Anti-cheat beats every other reason: it is the one that costs an account.
-  assert.strictEqual(routes.frameGenReason({ ...DX12, hasAgilitySdk: true, antiCheatWarning: true }), 'fgAntiCheat');
-  assert.strictEqual(routes.frameGenReason({ ...DX12, hasAntiCheat: true }), 'fgAntiCheat');
-  for (const t of [{ ...DX12, hasAntiCheat: true }, { ...DX12, hasAgilitySdk: true }, { ...DX12, hasNativeDlssg: false }]) {
+  for (const t of [{ ...DX12, hasAgilitySdk: true }, { ...DX12, hasNativeDlssg: false }]) {
     assert.ok(!routes.routesFor(t).includes('framegen'));
   }
+});
+
+test('anti-cheat warns but does not take the option away', () => {
+  assert.strictEqual(routes.frameGenReason({ ...DX12, antiCheatWarning: true }), null);
+  assert.strictEqual(routes.frameGenReason({ ...DX12, hasAntiCheat: true }), null);
+  assert.ok(routes.routesFor({ ...DX12, hasAntiCheat: true }).includes('framegen'));
 });
 
 test('frame gen is never the recommended route', () => {
@@ -103,18 +106,32 @@ function snapshot(dir) {
 }
 const withoutBackup = snap => Object.fromEntries(Object.entries(snap).filter(([k]) => !k.startsWith('_DLSS5_Backup')));
 
-test('install refuses anti-cheat games even when the risk was "acknowledged"', async () => {
+test('anti-cheat game: install refused until the warning is accepted, nothing written', async () => {
   const backends = require('../src/core/backend-manager');
   const dir = tmpGame({ 'Game.exe': 'MZ', 'sl.dlss_g.dll': 'x', 'EasyAntiCheat/EasyAntiCheat_x64.dll': 'x' });
   const before = snapshot(dir);
   await assert.rejects(backends.install({
     gameDir: dir, exePath: path.join(dir, 'Game.exe'), api: 'dxgi', apiLabel: 'DirectX 12', bitness: 64,
-    route: 'framegen', antiCheatAcknowledged: true, hasNativeDlssg: true, optiRoot: '/nonexistent'
-  }), err => err.code === 'fgAntiCheat');
+    route: 'framegen', hasNativeDlssg: true, optiRoot: '/nonexistent'
+  }), err => err.code === 'errAntiCheatConsent');
   assert.deepStrictEqual(snapshot(dir), before, 'nothing written');
-  // And the module itself refuses without going through the backend manager.
+  // The module asks too, so no caller can skip the question.
   await assert.rejects(framegen.install({ gameDir: dir, exePath: path.join(dir, 'Game.exe'), api: 'dxgi',
-    apiLabel: 'DirectX 12', bitness: 64, hasNativeDlssg: true, optiRoot: '/nonexistent' }), err => err.code === 'fgAntiCheat');
+    apiLabel: 'DirectX 12', bitness: 64, hasNativeDlssg: true, optiRoot: '/nonexistent' }), err => err.code === 'errAntiCheatConsent');
+});
+
+test('anti-cheat game: installs once the warning is accepted, Restore undoes it (real payload)', { skip: !process.env.OPTI_ROOT && 'set OPTI_ROOT' }, async () => {
+  const backends = require('../src/core/backend-manager');
+  const dir = tmpGame({ 'Game.exe': 'MZ', 'sl.dlss_g.dll': 'x', 'EasyAntiCheat/EasyAntiCheat_x64.dll': 'x' });
+  const before = snapshot(dir);
+  const manifest = await backends.install({
+    gameDir: dir, exePath: path.join(dir, 'Game.exe'), api: 'dxgi', apiLabel: 'DirectX 12', bitness: 64,
+    route: 'framegen', antiCheatAcknowledged: true, hasNativeDlssg: true, optiRoot: process.env.OPTI_ROOT
+  });
+  assert.strictEqual(manifest.route, 'framegen');
+  assert.ok(fs.existsSync(path.join(dir, 'dxgi.dll')));
+  await backends.restore(dir);
+  assert.deepStrictEqual(withoutBackup(snapshot(dir)), before);
 });
 
 test('install refuses a game without native DLSS-G and an Agility SDK game', async () => {

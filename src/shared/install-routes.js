@@ -25,9 +25,8 @@
     if (!target || target.bitness !== 64 || target.emulator) return 'fgUnsupported';
     // DLSS-G is a DirectX 12 feature; XeFG and FSR FG are DX12 outputs.
     if (api !== 'dxgi' || target.apiLabel !== 'DirectX 12') return 'fgUnsupported';
-    // A hard stop, never a consent dialog: a proxy DLL in an anti-cheat game is
-    // how accounts get banned, and frame generation is not worth that.
-    if (target.antiCheatWarning || target.hasAntiCheat) return 'fgAntiCheat';
+    // Anti-cheat is not a reason here: it is warned about, loudly, and the
+    // person decides - the same consent every other route asks for.
     // The Agility SDK + dxgi.dll proxy deadlock (DXGI_ERROR_DEVICE_HUNG) that
     // Crash Doctor diagnoses - the same crash-at-launch seen in Forza Horizon 6.
     if (target.hasAgilitySdk) return 'fgAgilityIncompatible';

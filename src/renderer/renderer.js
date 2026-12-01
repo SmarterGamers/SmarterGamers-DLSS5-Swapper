@@ -863,6 +863,7 @@ function installOptions(d, pick, dir) {
       `<div class="emu-note backend-note" id="backendHint"><span>${t(opti ? 'optiHint' : fg ? 'fgHint' : 'backendHint')}</span>
         ${optiReason && !fg ? `<span>${t(optiReason)}</span>` : ''}
         ${fgReason && (fg || pick.hasNativeDlssg) ? `<span>${t(fgReason)}</span>` : ''}
+        ${fg && (d.antiCheatWarning || pick.antiCheatWarning) ? `<span class="anti-cheat-warning" role="alert"><b>${t('fgAntiCheat')}</b></span>` : ''}
         ${route === 'pure-native' ? `<span>${t('routePureNativeHint')}</span>` : ''}
         ${route === 'native' ? `<span>${t('nativeEffectsHint')}</span>` : ''}
         ${route === 'renodx' ? `<span>${t('routeRenodxHint')}</span>` : ''}
