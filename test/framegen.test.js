@@ -235,3 +235,42 @@ test('Agility SDK game without DLSS: no routes at all (the installer would refus
   // Non-Agility DX12 games are unchanged.
   assert.ok(routes.routesFor({ ...t, hasAgilitySdk: false }).includes('native'));
 });
+
+test('Crash Doctor flags DLSS 310.9.1 only with evidence: Streamline 2.11 AND a driver timeout after the DLL landed', () => {
+  const pe = require('../src/core/pe');
+  const realGetVersion = pe.getFileVersion;
+  const versions = {};
+  pe.getFileVersion = file => { const v = versions[path.basename(file).toLowerCase()]; if (!v) throw new Error('no version'); return v; };
+  try {
+    const dir = tmpGame({ 'Game.exe': 'MZ', 'nvngx_dlss.dll': 'x', 'sl.interposer.dll': 'x' });
+    const dll = path.join(dir, 'nvngx_dlss.dll');
+    const installed = fs.statSync(dll).mtimeMs;
+    versions['nvngx_dlss.dll'] = '310.9.1.0';
+    versions['sl.interposer.dll'] = '2.11.1.0';
+    // Version alone, no timeout logged: not a suspect (this used to flag and auto-revert the swap).
+    crashDoctor._setDriverTimeoutProbe(() => null);
+    assert.strictEqual(crashDoctor.previewDlssSuspect(dll, dir, false), false);
+    assert.ok(!crashDoctor.diagnoseGame(dir, path.join(dir, 'Game.exe')).rootCauses.some(c => /310\.9/.test(c)));
+    // A timeout from before the DLL was installed does not count.
+    crashDoctor._setDriverTimeoutProbe(() => new Date(installed - 60000));
+    assert.strictEqual(crashDoctor.previewDlssSuspect(dll, dir, false), false);
+    // A timeout after it, with Streamline 2.11: suspect, and reported.
+    crashDoctor._setDriverTimeoutProbe(() => new Date(installed + 60000));
+    assert.strictEqual(crashDoctor.previewDlssSuspect(dll, dir, false), true);
+    assert.ok(crashDoctor.diagnoseGame(dir, path.join(dir, 'Game.exe')).rootCauses.some(c => /310\.9\.1/.test(c)));
+    // Same timeout, but Streamline 2.14 (or none): not the reported pairing.
+    versions['sl.interposer.dll'] = '2.14.1.0';
+    assert.strictEqual(crashDoctor.previewDlssSuspect(dll, dir, false), false);
+    delete versions['sl.interposer.dll'];
+    assert.strictEqual(crashDoctor.previewDlssSuspect(dll, dir, false), false);
+    // Other DLSS versions and native DLSS 5 games are never suspects.
+    versions['sl.interposer.dll'] = '2.11.1.0';
+    versions['nvngx_dlss.dll'] = '310.6.0.0';
+    assert.strictEqual(crashDoctor.previewDlssSuspect(dll, dir, false), false);
+    versions['nvngx_dlss.dll'] = '310.9.1.0';
+    assert.strictEqual(crashDoctor.previewDlssSuspect(dll, dir, true), false);
+  } finally {
+    pe.getFileVersion = realGetVersion;
+    crashDoctor._setDriverTimeoutProbe(() => null);
+  }
+});

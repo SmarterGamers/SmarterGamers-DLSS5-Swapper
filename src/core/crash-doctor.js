@@ -213,6 +213,50 @@ function classifyProxy(gameDir, file, manifest) {
   return { rel, owned, reshade, microsoft, foreign: !owned && !reshade && !microsoft };
 }
 
+// The newest NVIDIA driver timeout Windows logged (nvlddmkm event 153) in the
+// last 14 days, or null. Read once per 5 minutes: diagnoseGame runs for every
+// game card. Replaceable in tests through _setDriverTimeoutProbe.
+let driverTimeoutCache = null;
+let driverTimeoutProbe = () => {
+  if (process.platform !== 'win32') return null;
+  try {
+    const { execFileSync } = require('child_process');
+    const out = execFileSync('wevtutil', ['qe', 'System', '/c:1', '/rd:true', '/f:xml',
+      "/q:*[System[Provider[@Name='nvlddmkm'] and (EventID=153) and TimeCreated[timediff(@SystemTime) <= 1209600000]]]"],
+      { encoding: 'utf8', timeout: 5000, windowsHide: true });
+    const m = /SystemTime=['"]([^'"]+)['"]/.exec(out);
+    return m ? new Date(m[1]) : null;
+  } catch { return null; }
+};
+function latestDriverTimeout() {
+  const now = Date.now();
+  if (!driverTimeoutCache || now - driverTimeoutCache.at > 5 * 60 * 1000) {
+    driverTimeoutCache = { at: now, value: driverTimeoutProbe() };
+  }
+  return driverTimeoutCache.value;
+}
+function _setDriverTimeoutProbe(fn) { driverTimeoutProbe = fn; driverTimeoutCache = null; }
+
+// DLSS 310.9.0 / 310.9.1 is only a suspect with evidence: the game must load
+// Streamline 2.11 (the pairing the timeout reports name) AND Windows must have
+// logged a driver timeout since that DLL landed in the folder. On version alone
+// this flagged - and auto-reverted - the swapper's own 310.9.1 swap, although
+// Cyberpunk 2077 ships 310.9.1 itself and Flight Simulator 2024 ran 310.9.1 +
+// Streamline 2.11.1 through a free flight with no timeout (RTX 5060 Ti, driver
+// 621.24, 2026-12-01).
+function previewDlssSuspect(dllPath, exeDir, hasNativeSlDlssNr) {
+  if (hasNativeSlDlssNr || !dllPath || !fs.existsSync(dllPath)) return false;
+  let version = null;
+  try { version = pe.getFileVersion(dllPath); } catch { return false; }
+  if (!version || !/^310\.9\.[01]\./.test(version)) return false;
+  let slVersion = null;
+  try { slVersion = pe.getFileVersion(path.join(exeDir, 'sl.interposer.dll')); } catch {}
+  if (!slVersion || !/^2\.11\./.test(slVersion)) return false;
+  const timeout = latestDriverTimeout();
+  if (!timeout) return false;
+  try { return timeout.getTime() >= fs.statSync(dllPath).mtimeMs; } catch { return false; }
+}
+
 /**
  * Checks if game has a native Unreal Engine NVIDIA DLSS plugin directory
  */
@@ -495,17 +539,19 @@ function diagnoseGame(gameDir, exePath) {
 
   // Check 4: Preview / Unstable Neural DLSS DLL (310.9.1.0) on non-DLSS5 Streamline 2.11 games
   let dlssVersion = null;
+  let dlssPath = null;
   if (fs.existsSync(path.join(exeDir, 'nvngx_dlss.dll'))) {
-    try { dlssVersion = pe.getFileVersion(path.join(exeDir, 'nvngx_dlss.dll')); } catch {}
+    dlssPath = path.join(exeDir, 'nvngx_dlss.dll');
   } else if (nativePluginDlss && fs.existsSync(nativePluginDlss)) {
-    try { dlssVersion = pe.getFileVersion(nativePluginDlss); } catch {}
+    dlssPath = nativePluginDlss;
   }
+  if (dlssPath) { try { dlssVersion = pe.getFileVersion(dlssPath); } catch {} }
 
   let hasPreviewDlssIssue = false;
-  if (dlssVersion && /^310\.9\.[01]\./.test(dlssVersion) && !hasNativeSlDlssNr) {
+  if (previewDlssSuspect(dlssPath, exeDir, hasNativeSlDlssNr)) {
     hasPreviewDlssIssue = true;
     rootCauses.push(
-      `Experimental preview DLSS build (${dlssVersion}) detected. On NVIDIA drivers >= 616.64, this version triggers driver neural/watchdog timeouts (nvlddmkm Event ID 153 / DXGI_ERROR_DEVICE_HUNG) when paired with Streamline 2.11.`
+      `NVIDIA driver timeouts (nvlddmkm Event ID 153) were logged after DLSS ${dlssVersion} was installed in this game, which loads Streamline 2.11. That pairing has been reported to trigger driver timeouts; rolling DLSS back to the game's original version may help.`
     );
   }
 
@@ -683,7 +729,9 @@ async function optimizeGame(gameDir, options = {}) {
   const nativePlugin = findNativeDlssPlugin(gameDir);
   if (nativePlugin && fs.existsSync(nativePlugin)) {
     let currentVer = pe.getFileVersion(nativePlugin);
-    if (/^310\.9\.[01]\./.test(currentVer) && !hasNativeSlDlssNr) {
+    // Rolled back only with evidence (see previewDlssSuspect) - never because of
+    // the version alone, or this undoes the swapper's own DLSS swap.
+    if (previewDlssSuspect(nativePlugin, exeDir, hasNativeSlDlssNr)) {
       const relPath = path.relative(gameDir, nativePlugin);
       let restored = false;
       if (manifest?.replaced) {
@@ -802,6 +850,8 @@ async function optimizeGame(gameDir, options = {}) {
 }
 
 module.exports = {
+  previewDlssSuspect,
+  _setDriverTimeoutProbe,
   classifyProxy,
   PROXY_NAMES,
   diagnoseGame,
