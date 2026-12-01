@@ -57,11 +57,11 @@ irm https://raw.githubusercontent.com/SmarterGamers/SmarterGamers-DLSS5-Swapper/
 *This automatically downloads the latest verified GitHub release, verifies checksums, and installs the desktop app with one click.*
 
 ### Method 2: Windows Package Manager (`winget`)
-Install using the included `winget` manifest:
+Submitted to the Windows Package Manager community repository and pending Microsoft's review. Once it is approved:
 ```cmd
-winget install -m https://raw.githubusercontent.com/SmarterGamers/SmarterGamers-DLSS5-Swapper/main/manifests/SmarterGamers.DLSS5Swapper.yaml
+winget install --id SmarterGamers.DLSS5Swapper -e
 ```
-*(Note: If prompted by Windows, enable local manifest support once with `winget settings --enable LocalManifestFiles`).*
+Until then you can install from the manifest in this repo: download the [`manifests/s/SmarterGamers/DLSS5Swapper/2.4.0`](manifests/s/SmarterGamers/DLSS5Swapper/2.4.0) folder, enable local manifests once from an **administrator** prompt with `winget settings --enable LocalManifestFiles`, then run `winget install --manifest <path to that folder>`. (`--manifest` takes a folder or file on your PC, not a web link.)
 
 ### Method 3: Direct Download (.exe)
 Download and run the installer directly from our official GitHub release:
