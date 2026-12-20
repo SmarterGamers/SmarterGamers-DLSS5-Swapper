@@ -380,6 +380,15 @@ function optimizeDagorConfigBlk(gameDir) {
   return { updated: false, configPath, alreadyOptimized: true };
 }
 
+// True when `name` is the app's own in-game overlay add-on and this game's
+// manifest records it as installed by us (labOverlay or the added list).
+function isOwnOverlay(name, manifest) {
+  if (!/^dlss5-lab-overlay-[0-9a-f]+\.addon64$/i.test(name) || !manifest) return false;
+  const lower = name.toLowerCase();
+  const tracked = [manifest.labOverlay?.rel, ...(Array.isArray(manifest.added) ? manifest.added : [])];
+  return tracked.some(rel => typeof rel === 'string' && path.basename(rel).toLowerCase() === lower);
+}
+
 /**
  * Comprehensive Game Crash & Conflict Diagnosis
  */
@@ -515,16 +524,22 @@ function diagnoseGame(gameDir, exePath) {
   }
 
   // Check 2: Double ReShade Addon Conflict
-  const hasAddonConflict = addons.length > 1;
+  // The native and feeder routes install the app's own in-game overlay
+  // (DLSS 5 Overlay, F8) beside RenoDX. It is not a second descriptor-heap
+  // hook, so it does not count toward a conflict - but only when this game's
+  // manifest tracks it as ours. Counting it made Crash Doctor undo every
+  // native install (reported Dec 14, 2026, Swapper 2.4.1).
+  const conflictAddons = addons.filter(name => !isOwnOverlay(name, manifest));
+  const hasAddonConflict = conflictAddons.length > 1;
   if (hasAddonConflict) {
     rootCauses.push(
-      `Multiple ReShade add-ons (${addons.join(', ')}) hooked DirectX 12 descriptor heaps simultaneously, causing GPU pipeline resource collision.`
+      `Multiple ReShade add-ons (${conflictAddons.join(', ')}) hooked DirectX 12 descriptor heaps simultaneously, causing GPU pipeline resource collision.`
     );
-    for (const addon of addons) {
+    for (const addon of conflictAddons) {
       conflictingFiles.push(path.relative(gameDir, path.join(exeDir, addon)));
     }
-  } else if (addons.length === 1 && (hasAgilityConflict || hasNativeSlDlssNr)) {
-    conflictingFiles.push(path.relative(gameDir, path.join(exeDir, addons[0])));
+  } else if (conflictAddons.length === 1 && (hasAgilityConflict || hasNativeSlDlssNr)) {
+    conflictingFiles.push(path.relative(gameDir, path.join(exeDir, conflictAddons[0])));
   }
 
   // Check 3: DLSS-NR (Neural Reconstruction) injected on unsupported pipeline (NOT when game has native sl.dlss_nr.dll!)

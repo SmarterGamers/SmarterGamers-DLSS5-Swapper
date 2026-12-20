@@ -952,22 +952,12 @@ async function openSheet(dir, keepLog = false) {
   if (sheetGame !== g) return;
   sheetDetails = d;
 
-  let autoOptimized = false;
-  let autoOptDetails = null;
-  if (d.crashDiagnosis && (d.crashDiagnosis.canAutoFix || (d.crashDiagnosis.conflictingFiles && d.crashDiagnosis.conflictingFiles.length > 0) || d.crashDiagnosis.hasAgilityConflict || d.crashDiagnosis.hasAddonConflict)) {
-    try {
-      const autoRes = await window.lab.optimizeGameProfile(dir);
-      if (autoRes && autoRes.ok) {
-        autoOptimized = true;
-        autoOptDetails = autoRes;
-        d = await window.lab.details(dir);
-        if (sheetGame !== g) return;
-        sheetDetails = d;
-      }
-    } catch (e) {
-      console.warn('[Auto-Optimizer on Open]', e);
-    }
-  }
+  // Opening a game's sheet only reads. The optimizer deletes files and resets
+  // the install route, so it runs only from Crash Doctor's own button, never on
+  // open: running it here silently undid every Native DLSS (RenoDX) install
+  // right after it finished (reported Dec 14, 2026, Swapper 2.4.1).
+  const autoOptimized = false;
+  const autoOptDetails = null;
   if (!exeChoice.has(dir) && d.installedExe) {
     const installed = d.exes.find((item) => item.rel.toLowerCase() === String(d.installedExe).toLowerCase());
     if (installed) exeChoice.set(dir, installed.path);
