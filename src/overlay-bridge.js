@@ -11,8 +11,8 @@ const { ipcMain } = require('electron');
 module.exports = async function startOverlayBridge({ BrowserWindow, userData, idleTakeoverMs = 5000 }) {
   const token = crypto.randomBytes(16).toString('hex');
   const endpoint = path.join(userData, 'overlay-bridge.endpoint');
-  // The add-on composes the same name from LAB_OVERLAY_PROFILE (see
-  // overlay/overlay.cpp). Both sides must spell the app's data folder the
+  // userData is the add-on's folder here (src/core/overlay-home.js), and the
+  // pipe name comes from it. Both sides must spell the
   // same way or the overlay loads in the game and waits for a pipe forever.
   const profile = path.basename(userData);
   const pipeName = `\\\\.\\pipe\\${profile}-overlay-${token}`;
@@ -87,7 +87,9 @@ module.exports = async function startOverlayBridge({ BrowserWindow, userData, id
   win.on('closed', close);
   try {
   await win.loadFile(path.join(__dirname, 'renderer/overlay-panel.html'));
-  win.webContents.send('lab-overlay-preferences',preferences.read(userData));
+  // Settings that cannot be read must not cost the whole panel.
+  let settings; try { settings = preferences.read(userData); } catch { settings = preferences.defaults(); }
+  win.webContents.send('lab-overlay-preferences',settings);
   preferences.events.on('change',preferenceChanged);
   const height = Math.ceil(await win.webContents.executeJavaScript(`document.querySelector('#panel').getBoundingClientRect().height`));
   if (height < 1 || height > protocol.MAX_HEIGHT) { win.destroy(); throw Error('Overlay panel height exceeds its bounded surface'); }
