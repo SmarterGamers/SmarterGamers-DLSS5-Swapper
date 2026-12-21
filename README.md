@@ -17,7 +17,7 @@ This project revives and maintains the original DLSS 5 Swapper as a completely t
 * **Legacy DirectX Translation:** Powered by upstream **dgVoodoo2** to enable modern post-processing and upscaling pipelines on classic DirectX 8, 9, and DirectDraw games.
 * **Safe Injection & Rollback:** Maintains an internal per-game file journal (`_DLSS5_Backup` and manifest) ensuring that any game can be restored to its original, untouched state with a single click.
 * **Frame Generation for RTX 20 / 30 / 40:** For games that already ship DLSS Frame Generation, OptiScaler takes the game's DLSS-G calls and generates the frame with XeSS FG or FSR FG, which run on any DirectX 12 GPU (2x). Games with anti-cheat show a clear ban-risk warning and need explicit confirmation. Not offered on DirectX 12 Agility SDK games, where proxy DLLs deadlock at launch.
-* **Crash Doctor:** Diagnoses GPU hangs and mod conflicts, including another mod's proxy DLL (`version.dll`, `dxgi.dll`, ...) in an Agility SDK game. It names files it did not install and never deletes them.
+* **Crash Doctor:** Diagnoses GPU hangs and mod conflicts, including another mod's proxy DLL (`version.dll`, `dxgi.dll`, ...) in an Agility SDK game. It only reports until you approve a change, never counts the app's own files as a conflict, and moves files to the backup instead of deleting them, so Restore originals puts them back.
 * **In-Game Overlay Controls:** Optional real-time overlay panel to tune neural rendering weights and motion vector providers in-game.
 
 ---

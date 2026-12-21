@@ -55,7 +55,7 @@ function fromManifests(folders) {
       if (!match || !file.isFile()) continue;
       try {
         const manifest = JSON.parse(fs.readFileSync(path.join(root, file.name), 'utf8').replace(/^\uFEFF/, ''));
-        if (manifest?.version !== 1 || !validDate(manifest.date) ||
+        if (manifest?.version !== 1 || manifest.noInstall || !validDate(manifest.date) ||
             !Array.isArray(manifest.replaced) || !Array.isArray(manifest.added)) continue;
         const row = operation(dir, manifest, match[1] ? 'restore' : 'install', name);
         // Older backups only contain a snapshot, not every historic click.

@@ -77,12 +77,35 @@ const S = {
     logTitle: 'Activity Log', clear: 'Clear', logEmpty: 'Nothing yet.',
     copyLog: 'Copy log', copyHistory: 'Copy history', copied: 'Copied to clipboard',
     saveDiagnostics: 'Save diagnostics',
-    crashDoctorTitle: 'Crash Doctor & Auto-Optimizer',
-    crashDoctorFixed: 'Game profile auto-fixed and optimized to Pure Native DLSS mode.',
+    crashDoctorTitle: 'Crash Doctor',
+    crashDoctorConflict: 'Possible conflict found',
+    crashDoctorFinding: 'Crash Doctor found something to check',
+    crashDoctorDump: (when) => `Crash dump found (${when})`,
+    crashDoctorReadOnly: 'This is a scan result. Nothing in the game has been changed.',
+    crashDoctorReview: 'Review suggested changes',
+    crashDoctorStart: '--- Crash Doctor: reading the game folder, nothing is changed ---',
+    crashDoctorClean: 'No conflicts found. No files were changed.',
+    crashDoctorNoAction: 'Nothing here can be fixed automatically. No files were changed.',
+    crashDoctorAskTitle: 'Make these changes?',
+    crashDoctorAskMove: (rel, why) => `Move to backup: ${rel}\n(${why})`,
+    crashDoctorAskRollback: (rel, why) => `Roll back: ${rel}\n(${why})`,
+    crashDoctorAskConfig: (rel, why) => `Edit: ${rel}\n(${why})`,
+    crashDoctorAskSafe: 'Files are moved to _DLSS5_Backup, not deleted. Restore originals puts them back.',
+    crashDoctorGo: 'Make changes', crashDoctorLeave: 'Leave it alone',
+    crashDoctorLeft: 'Left alone. No files were changed.',
+    crashDoctorMoved: (rel) => `Moved to backup: ${rel}`,
+    crashDoctorRolledBack: (rel, version) => `Rolled back: ${rel}${version ? ` (${version})` : ''}`,
+    crashDoctorConfig: 'Updated: config.blk',
+    crashDoctorDone: 'Crash Doctor finished. Restore originals undoes these changes.',
+    crashDoctorNothing: 'The game changed since the scan, so nothing was done. Run Crash Doctor again.',
+    crashDoctorNeedsApproval: 'Crash Doctor changes nothing without your approval.',
+    crashDoctorRestoreFirst: 'Files from an earlier install are still in this game. Use Restore originals first, then run Crash Doctor again.',
+    crashDoctorNoExe: 'No game executable was found, so nothing was changed.',
+    crashDoctorInstallNote: (n) => `Crash Doctor sees ${n} possible conflict${n === 1 ? '' : 's'} with files this app did not install. Nothing was removed; open Crash Doctor to review.`,
     notesTitle: 'Notes about this game', notesWarning: 'Warning — read before installing',
     diagnosticsSaved: (n) => `Diagnostics saved with ${n} log file${n === 1 ? '' : 's'}. Attach it to your report.`,
     menuDetails: 'View game details', menuOpen: 'Open game folder', menuCopyPath: 'Copy folder path',
-    menuScan: 'Rescan this game', menuDiagnose: 'Diagnose & Auto-Fix Crashes', menuPoster: 'Change cover', menuCommunity: 'Add to community-tested games', menuCommunityEdit: 'Edit my community report', menuCommunityRemove: 'Delete my community report', menuCommunityRemoved: 'Community report for {0} deleted', menuHide: 'Hide from library (keep files)',
+    menuScan: 'Rescan this game', menuDiagnose: 'Run Crash Doctor', menuPoster: 'Change cover', menuCommunity: 'Add to community-tested games', menuCommunityEdit: 'Edit my community report', menuCommunityRemove: 'Delete my community report', menuCommunityRemoved: 'Community report for {0} deleted', menuHide: 'Hide from library (keep files)',
     menuConfirmRestore: 'Restore the original files for this game?',
     menuRestoreHint: 'Close the game first. Files installed by Swapper will be removed and backed-up originals restored.',
     menuNoBackup: 'No active backup is available for this game.',
@@ -99,6 +122,7 @@ const S = {
     communityWorking: 'Working', communityMixed: 'Mixed', communityBroken: 'Not working',
     overlayNotForRoute: (why, api) => `The in-game overlay will not be installed: ${why === 'bits' ? 'it works on 64-bit games only, and this game is 32-bit'
       : why === 'multipass' ? 'the multipass route has its own page in game (press Home). The overlay works with Native DLSS (RenoDX) and Feeder'
+      : why === 'pure' ? 'the Pure Native DLSS route updates the game\'s own DLSS files and adds no overlay. The overlay works with Native DLSS (RenoDX) and Feeder'
       : why === 'optiscaler' ? 'OptiScaler has its own menu in game (press Insert). The overlay works with Native DLSS (RenoDX) and Feeder'
       : `it works on DirectX 11 and 12 only, and this game runs ${api}`}. The rest of the install carries on.`,
     multipassNext: (dlss) => dlss === 'yes'
@@ -165,7 +189,7 @@ const S = {
     found: (n, d) => `${n} found · ${d} on DirectX 12`, readyFor: (n) => `${n} ready for DLSS 5`,
     fExe: 'Executable', fArchitecture: 'Architecture', fApi: 'Rendering API', fRoute: 'Installation route', fIn: 'DLSS in the game', fNew: 'New DLSS', fAddon: 'DLSS 5 add-on', fReShade: 'ReShade',
     routePureNative: 'Pure Native DLSS (Clean Swap / No Hooks)',
-    routePureNativeHint: 'Swaps the newest DLSS DLL directly into the game or engine plugin folder without proxy hooks. 100% crash-free stability.',
+    routePureNativeHint: 'Swaps the newest DLSS DLL directly into the game or engine plugin folder without proxy hooks.',
     routeNative: 'Native DLSS (RenoDX)', routeFeeder: 'DLSS5-Feeder (No DLSS / Incompatible DLSS)', emulatorDepthHint: 'If the image is wrong, choose the correct depth buffer in ReShade.',
     installed: 'Installed', notPresent: 'Not present', notInstalled: 'Not installed', none: 'none',
     install: 'Install DLSS 5', installing: 'Installing…', restore: 'Restore originals', restoring: 'Restoring…',
@@ -282,6 +306,7 @@ The install will go through. If the neural pass never appears in game, 616.56 is
     communityWorking: 'تعمل', communityMixed: 'نتائج مختلطة', communityBroken: 'لا تعمل',
     overlayNotForRoute: (why, api) => `لن يُثبَّت الأوفرلاي داخل اللعبة: ${why === 'bits' ? 'يعمل على ألعاب 64-بت فقط، وهذه اللعبة 32-بت'
       : why === 'multipass' ? 'مسار multipass له صفحته داخل اللعبة (زر Home)، والأوفرلاي يعمل مع Native DLSS (RenoDX) و Feeder'
+      : why === 'pure' ? 'مسار Pure Native DLSS يحدّث ملفات DLSS الخاصة باللعبة فقط ولا يضيف أوفرلاي، والأوفرلاي يعمل مع Native DLSS (RenoDX) و Feeder'
       : why === 'optiscaler' ? 'OptiScaler له قائمته داخل اللعبة (زر Insert)، والأوفرلاي يعمل مع Native DLSS (RenoDX) و Feeder'
       : `يعمل على DirectX 11 و 12 فقط، وهذه اللعبة تعمل بـ ${api}`}. وبقية التثبيت مستمرة.`,
     multipassNext: (dlss) => dlss === 'yes'

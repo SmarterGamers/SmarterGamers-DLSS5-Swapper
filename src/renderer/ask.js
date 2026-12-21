@@ -34,9 +34,10 @@
   }
 
   /**
+   * safeDefault puts the keyboard on Cancel, so pressing Enter changes nothing.
    * @returns {Promise<boolean>} true when the action was confirmed.
    */
-  function ask({ kicker = 'DLSS 5 Swapper', title = '', body = '', confirm = 'OK', cancel = 'Cancel', icon = 'question', tone = 'danger' } = {}) {
+  function ask({ kicker = 'DLSS 5 Swapper', title = '', body = '', confirm = 'OK', cancel = 'Cancel', icon = 'question', tone = 'danger', safeDefault = false } = {}) {
     const dialog = element();
     dialog.className = `ask ask-${tone === 'accent' ? 'accent' : 'danger'}`;
     dialog.innerHTML = `
@@ -78,7 +79,7 @@
       dialog.addEventListener('cancel', onCancel);
       dialog.addEventListener('click', onClick);
       dialog.showModal();
-      dialog.querySelector('.ask-go').focus({ preventScroll: true });
+      dialog.querySelector(safeDefault ? '.ask-ghost' : '.ask-go').focus({ preventScroll: true });
     });
   }
 

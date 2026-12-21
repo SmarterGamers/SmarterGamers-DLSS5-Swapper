@@ -16,7 +16,7 @@ const { scanGame } = require('./src/core/scan.js');
 const { discover, folder, dedupe, isInside, steam } = require('./src/library');
 const { contextForSteamGame, createSetupRunner } = require('./src/core/proton');
 const art = require('./src/steamart');
-const { backupRoot, saveActiveManifest, writeTracked, makeReShadeConfigWritable } = require('./src/core/apply.js');
+const { backupRoot, saveActiveManifest, writeTracked, makeReShadeConfigWritable, canWrite } = require('./src/core/apply.js');
 const { scanSource } = require('./src/core/scan.js');
 const pe = require('./src/core/pe.js');
 const { ensureLumenite, ensureDgVoodoo, missingVCRuntime } = require('./src/core/runtime-components.js');
@@ -794,23 +794,45 @@ ipcMain.handle('copy-text', (_event, text) => {
   try { clipboard.writeText(text); return true; } catch { return false; }
 });
 
+// The executable whose folder Crash Doctor should look at: the one we installed
+// into, or the one the scan picked when nothing is installed.
+function doctorExe(dir, scan) {
+  if (scan.install?.exe) {
+    try {
+      const file = journal.safePath(dir, scan.install.exe);
+      if (fs.existsSync(file)) return file;
+    } catch {}
+  }
+  return scan.chosen?.path;
+}
+
+// Reads only. Nothing in the game changes until optimize-game-profile is called
+// with the actions the person approved.
 ipcMain.handle('diagnose-game-crashes', async (_event, dir) => {
   if (typeof dir !== 'string' || !path.isAbsolute(dir)) return { ok: false, error: 'Invalid directory' };
   try {
-    return crashDoctor.diagnoseGame(dir);
+    return crashDoctor.diagnoseGame(dir, doctorExe(dir, await scanGame(dir)));
   } catch (err) {
     return { ok: false, error: err.message };
   }
 });
 
-ipcMain.handle('optimize-game-profile', async (_event, dir, options) => {
-  if (typeof dir !== 'string' || !path.isAbsolute(dir)) return { ok: false, error: 'Invalid directory' };
-  try {
-    return await crashDoctor.optimizeGame(dir, options);
-  } catch (err) {
-    return { ok: false, error: err.message };
-  }
-});
+ipcMain.handle('optimize-game-profile', (_event, dir, options) => exclusiveMutation(async () => {
+  if (typeof dir !== 'string' || !path.isAbsolute(dir)) return { ok: false, message: 'Invalid directory' };
+  if (options?.confirmed !== true || !Array.isArray(options.approved)) return { ok: false, code: 'crashDoctorNeedsApproval' };
+  if (fs.existsSync(journal.pendingPath(dir))) return { ok: false, code: 'errBackendRecovery' };
+  const scan = await scanGame(dir);
+  const exePath = doctorExe(dir, scan);
+  if (!exePath) return { ok: false, code: 'crashDoctorNoExe' };
+  await guards.assertGameClosed(dir, exePath);
+  if (!canWrite(dir) || !canWrite(path.dirname(exePath))) return { ok: false, code: 'errNoWriteAccess' };
+  return crashDoctor.optimizeGame(dir, {
+    confirmed: true,
+    approved: options.approved.filter(id => typeof id === 'string'),
+    exePath,
+    api: scan.chosen?.api
+  });
+}));
 
 ipcMain.handle('game-menu', async (event, dir, options) => {
   if (typeof dir !== 'string' || !path.isAbsolute(dir)) return null;
@@ -1899,7 +1921,7 @@ ipcMain.handle('details', async (_event, dir) => {
     newDlss: detailsPayload && detailsPayload.source ? detailsPayload.source.dlssVersion : null,
     // With the executable, so games whose exe sits in a subfolder (Xbox
     // Content\, Unreal Binaries\Win64) are checked where their DLLs load.
-    crashDiagnosis: crashDoctor.diagnoseGame(dir, scan.chosen?.path)
+    crashDiagnosis: crashDoctor.diagnoseGame(dir, doctorExe(dir, scan))
   };
 });
 
@@ -1948,16 +1970,6 @@ ipcMain.handle('install', (event, dir, exePath, requestedRoute, requestedApi) =>
   const p = payload();
   if (!p) return { ok: false, ...payloadMissing() };
 
-  // Pre-flight auto-optimization pass: auto-diagnose and optimize profile conflicts prior to applying
-  try {
-    const preDiag = crashDoctor.diagnoseGame(dir);
-    if (preDiag && (preDiag.canAutoFix || (preDiag.conflictingFiles && preDiag.conflictingFiles.length > 0) || preDiag.hasAgilityConflict || preDiag.hasAddonConflict)) {
-      await crashDoctor.optimizeGame(dir);
-    }
-  } catch (optErr) {
-    console.warn('[PreFlight Auto-Optimizer]', optErr);
-  }
-
   const scan = await scanGame(dir);
   if (!scan.chosen) return { ok: false, message: 'No game executable found' };
 
@@ -2001,7 +2013,9 @@ ipcMain.handle('install', (event, dir, exePath, requestedRoute, requestedApi) =>
   const send = (e) => event.sender.send('job', e);
   await guards.assertGameClosed(dir, target.path);
   if (fs.existsSync(journal.pendingPath(dir))) return { ok: false, code: 'errBackendRecovery' };
-  const old = backends.readManifest(dir);
+  // Files Crash Doctor moved aside are not an install to switch away from.
+  const record = backends.readManifest(dir);
+  const old = record && !record.noInstall ? record : null;
   const changed = old && (old.route !== route || old.game.api !== api || old.game.exe.toLowerCase() !== target.rel.toLowerCase());
   if (changed && (old.game.api === 'vulkan' || api === 'vulkan')) return { ok: false, code: 'errBackendVulkanSwitch' };
   let antiCheatAcknowledged = false;
@@ -2163,7 +2177,7 @@ ipcMain.handle('install', (event, dir, exePath, requestedRoute, requestedApi) =>
         // indistinguishable from a bug.
         // The one reason that applies, in words: "does not attach on
         // renodx/DirectX 11" read as a fault on every route (#338).
-        const why = target.bitness !== 64 ? 'bits' : route === 'renodx' ? 'multipass' : (route === 'optiscaler' || route === 'framegen') ? 'optiscaler' : 'api';
+        const why = route === 'pure-native' ? 'pure' : target.bitness !== 64 ? 'bits' : route === 'renodx' ? 'multipass' : (route === 'optiscaler' || route === 'framegen') ? 'optiscaler' : 'api';
         send({ code: 'overlayNotForRoute', params: { why, api: target.apiLabel || target.api } });
       }
     } catch (error) {

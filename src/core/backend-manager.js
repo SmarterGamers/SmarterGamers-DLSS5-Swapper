@@ -92,7 +92,10 @@ async function install(config, log = () => {}) {
   // before anything useful was said. Asked once, up front, in words.
   if (!core.canWrite(config.gameDir)) throw Object.assign(new Error('errNoWriteAccess'), { code: 'errNoWriteAccess' });
   compatibility.assertAntiCheatConsent(config.gameDir, config.exePath, config.antiCheatAcknowledged);
-  const old = readManifest(config.gameDir);
+  // A record holding only files Crash Doctor moved aside is not an install to
+  // switch away from.
+  const record = readManifest(config.gameDir);
+  const old = record && !record.noInstall ? record : null;
   const changed = old && (old.route !== config.route || old.game.api !== config.api ||
     old.game.exe.toLowerCase() !== path.relative(config.gameDir, config.exePath).toLowerCase() ||
     reshadeFileChanged(old, config));
@@ -129,7 +132,8 @@ async function install(config, log = () => {}) {
     if (changed) {
       log({ code: 'backendSwitching', params: { from: old.route, to: config.route } });
       await saveProfile(config.gameDir, old);
-      await core.restoreFiles(config.gameDir, old, log);
+      await core.restoreFiles(config.gameDir, old, log, { keepDisplaced: true });
+      if (old.replaced.some(item => item.kind === 'displaced')) await core.saveActiveManifest(config.gameDir, old);
     }
     if (config.route !== 'pure-native') {
       const exeDir = config.exePath ? path.dirname(config.exePath) : config.gameDir;
@@ -167,7 +171,7 @@ async function restore(gameDir, log = () => {}) {
   const old = readManifest(gameDir);
   if (!old) return recovered;
   // Keep the last tuning even when the user chooses a complete uninstall.
-  try { await saveProfile(gameDir, old); }
+  try { if (!old.noInstall) await saveProfile(gameDir, old); }
   catch (error) { log({ code: 'restoreProfileWarning', params: { error: error.message } }); }
   await core.restore(gameDir, log);
   return true;

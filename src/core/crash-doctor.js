@@ -1,17 +1,16 @@
 'use strict';
 
 /**
- * DLSS 5 Swapper - Crash Review, Diagnostics & Auto-Optimizer
- * 
- * Automatically discovers, parses, and diagnoses game crash logs (including NVIDIA Aftermath
- * GPU crash dumps .nv-gpudmp, Unreal Engine FGenericCrashContext XML, ReShade logs, and Sentry reports).
- * Detects known architectural collisions such as:
- *  1. D3D12 Agility SDK (D3D12Core.dll) vs ReShade dxgi.dll deadlock (DXGI_ERROR_DEVICE_HUNG 0x887A0006)
- *  2. ReShade duplicate add-on heap collisions (.addon64)
- *  3. Incompatible DLSS-NR (nvngx_dlssnr.dll) injection on Ampere/Turing without hardware ray tracing
- * 
- * Provides automated 1-click optimization to Pure Native DLSS mode, safely stripping conflicting
- * proxy injectors while keeping upgraded DLSS DLLs active in the native game/plugin folders.
+ * DLSS 5 Swapper - Crash Doctor
+ *
+ * Reads game crash logs (NVIDIA Aftermath .nv-gpudmp dumps, Unreal Engine
+ * FGenericCrashContext XML) and looks for known conflicts between injected files.
+ *
+ * Two rules hold everywhere in this file:
+ *  1. diagnoseGame only reads. It never changes a game.
+ *  2. optimizeGame changes only what the person approved, and only files this
+ *     app did not install. They are moved into _DLSS5_Backup, never deleted, so
+ *     Restore originals puts them back.
  */
 
 const fs = require('fs');
@@ -205,7 +204,7 @@ const PROXY_NAMES = /^(dxgi|version|winmm|dinput8|d3d11|d3d12|dbghelp|wininet|wi
 // deletes it, because there is no backup of it to put back.
 function classifyProxy(gameDir, file, manifest) {
   const rel = path.relative(gameDir, file);
-  const owned = Boolean(manifest?.added?.some(a => a.toLowerCase() === rel.toLowerCase()));
+  const owned = ownedFiles(manifest).has(relKey(rel));
   let reshade = false;
   let microsoft = false;
   try { reshade = pe.versionMentions(file, 'ReShade'); } catch {}
@@ -380,28 +379,64 @@ function optimizeDagorConfigBlk(gameDir) {
   return { updated: false, configPath, alreadyOptimized: true };
 }
 
-// True when `name` is the app's own in-game overlay add-on and this game's
-// manifest records it as installed by us (labOverlay or the added list).
-function isOwnOverlay(name, manifest) {
-  if (!/^dlss5-lab-overlay-[0-9a-f]+\.addon64$/i.test(name) || !manifest) return false;
-  const lower = name.toLowerCase();
-  const tracked = [manifest.labOverlay?.rel, ...(Array.isArray(manifest.added) ? manifest.added : [])];
-  return tracked.some(rel => typeof rel === 'string' && path.basename(rel).toLowerCase() === lower);
+const relKey = rel => String(rel).replace(/\\/g, '/').toLowerCase();
+
+// Every file the install record says this app put in the game. The record is the
+// source of truth, not a list of file names: another mod can use the same names.
+// Entries under `replaced` are ours too (our version is in the game, the
+// original is in the backup), except files Crash Doctor moved aside.
+function ownedFiles(manifest) {
+  const owned = new Set();
+  if (!manifest) return owned;
+  const add = rel => { if (typeof rel === 'string' && rel) owned.add(relKey(rel)); };
+  const list = value => (Array.isArray(value) ? value : []);
+  list(manifest.added).forEach(add);
+  for (const item of list(manifest.replaced)) if (item && (item.kind !== 'displaced' || item.occupied)) add(item.rel);
+  add(manifest.labOverlay?.rel);
+  const exeDir = typeof manifest.game?.exe === 'string' ? path.dirname(manifest.game.exe) : '.';
+  const beside = name => { if (typeof name === 'string' && name) add(path.join(exeDir, name)); };
+  list(manifest.reshade?.filesAdded).forEach(beside);
+  if (manifest.reshade?.installedByUs) beside(manifest.reshade.file);
+  return owned;
+}
+
+// Files the current ReShade-based install needs and the folder no longer has -
+// antivirus, a game update or a file check removed them. Reported, never acted on.
+function missingOwnFiles(gameDir, manifest) {
+  if (!manifest || !['native', 'feeder'].includes(manifest.route) || !manifest.game?.exe) return [];
+  const exeDir = path.dirname(manifest.game.exe);
+  const expected = [];
+  if (manifest.reshade?.installedByUs && manifest.reshade.file) expected.push(path.join(exeDir, manifest.reshade.file));
+  if (manifest.labOverlay?.rel) expected.push(manifest.labOverlay.rel);
+  for (const rel of Array.isArray(manifest.added) ? manifest.added : []) {
+    if (/(^|[\\/])(renodx-dlss5\.addon64|nvngx_dlssnr\.dll)$/i.test(rel)) expected.push(rel);
+  }
+  return [...new Set(expected)].filter(rel => !fs.existsSync(path.join(gameDir, rel)));
+}
+
+function readManifest(gameDir) {
+  const file = path.join(gameDir, '_DLSS5_Backup', 'manifest.json');
+  if (fs.existsSync(file)) {
+    try { return { manifest: JSON.parse(fs.readFileSync(file, 'utf8').replace(/^\uFEFF/, '')), active: true, unreadable: false }; }
+    catch { return { manifest: null, active: true, unreadable: true }; }
+  }
+  // Our files can outlive their active record (#325). They are still ours.
+  let retired = null;
+  try { retired = require('./apply').recoverableManifest(gameDir); } catch {}
+  return { manifest: retired ? retired.manifest : null, active: false, unreadable: false };
 }
 
 /**
  * Comprehensive Game Crash & Conflict Diagnosis
  */
 function diagnoseGame(gameDir, exePath) {
+  const record = readManifest(gameDir);
+  const manifest = record.manifest;
+  const owned = ownedFiles(manifest);
+  // With an unreadable record nothing can be proven not to be ours.
+  const isOurs = file => record.unreadable || owned.has(relKey(path.relative(gameDir, file)));
   if (!exePath) {
-    // Attempt auto-discovery
-    const manifestPath = path.join(gameDir, '_DLSS5_Backup', 'manifest.json');
-    if (fs.existsSync(manifestPath)) {
-      try {
-        const m = JSON.parse(fs.readFileSync(manifestPath, 'utf8').replace(/^\uFEFF/, ''));
-        if (m.game && m.game.exe) exePath = path.join(gameDir, m.game.exe);
-      } catch {}
-    }
+    if (manifest?.game?.exe) exePath = path.join(gameDir, manifest.game.exe);
     if (!exePath && fs.existsSync(path.join(gameDir, 'win64', 'aces.exe'))) {
       exePath = path.join(gameDir, 'win64', 'aces.exe');
     }
@@ -410,12 +445,6 @@ function diagnoseGame(gameDir, exePath) {
   const exeDir = exePath ? path.dirname(exePath) : gameDir;
   const dumps = findCrashDumps(gameDir, exePath);
   const latestDump = dumps.find(d => d.deviceRemovedReasonCode || d.engineVersion) || dumps[0] || null;
-
-  let manifest = null;
-  const manifestPath = path.join(gameDir, '_DLSS5_Backup', 'manifest.json');
-  if (fs.existsSync(manifestPath)) {
-    try { manifest = JSON.parse(fs.readFileSync(manifestPath, 'utf8').replace(/^\uFEFF/, '')); } catch {}
-  }
 
   const agilitySdkPath = findAgilitySdk(gameDir, exeDir);
   const nativePluginDlss = findNativeDlssPlugin(gameDir);
@@ -446,12 +475,8 @@ function diagnoseGame(gameDir, exePath) {
           } catch {
             isDxgiReShade = true;
           }
-          // Ours (ReShade or OptiScaler) counts as the deadlocking hook. A dxgi.dll
-          // from another mod is reported below as a foreign proxy instead, so it
-          // is named but never deleted.
-          if (!isDxgiReShade && (manifest?.reshade?.installedByUs || manifest?.added?.some(a => a.toLowerCase().endsWith('dxgi.dll')))) {
-            isDxgiReShade = true;
-          }
+          // A dxgi.dll from another mod is reported below as a foreign proxy
+          // instead, so it is named but never moved.
         } else if (lower.endsWith('.addon64') || lower.endsWith('.addon')) {
           addons.push(file);
         } else if (lower === 'nvngx_dlssnr.dll') {
@@ -498,17 +523,39 @@ function diagnoseGame(gameDir, exePath) {
     } catch {}
   }
 
-  // Root cause deduction
+  // Root cause deduction. `rootCauses` are findings worth acting on, `notes`
+  // are facts for the report, `proposedActions` is everything the person can
+  // approve - and the only things optimizeGame will ever do.
   const rootCauses = [];
+  const notes = [];
   const conflictingFiles = [];
+  const proposedActions = [];
+  const proposeMove = (file, reason) => {
+    if (isOurs(file)) return;
+    const rel = path.relative(gameDir, file);
+    if (conflictingFiles.includes(rel)) return;
+    conflictingFiles.push(rel);
+    proposedActions.push({ id: `move:${relKey(rel)}`, type: 'move', rel, reason });
+  };
+
+  if (record.unreadable) {
+    notes.push('The install record (_DLSS5_Backup\\manifest.json) cannot be read, so files this app installed cannot be told apart from others. Nothing is proposed.');
+  }
+  const missingFiles = missingOwnFiles(gameDir, manifest);
+  if (missingFiles.length) {
+    notes.push(`The install record lists files that are no longer in the game folder: ${missingFiles.join(', ')}. Antivirus software or a game update may have removed them. Install again to put them back, or use Restore originals.`);
+  }
 
   // Check 1: Agility SDK vs ReShade dxgi.dll hook
-  const hasAgilityConflict = Boolean(agilitySdkPath && hasDxgi && isDxgiReShade);
+  const dxgiPath = path.join(exeDir, 'dxgi.dll');
+  const hasAgilityConflict = Boolean(agilitySdkPath && hasDxgi && isDxgiReShade && !isOurs(dxgiPath));
   if (hasAgilityConflict) {
     rootCauses.push(
-      'DirectX 12 Agility SDK (D3D12Core.dll) deadlock with ReShade dxgi.dll hook during swapchain and command queue recreation.'
+      'ReShade (dxgi.dll) is loaded into a DirectX 12 Agility SDK game (D3D12Core.dll). That combination is known to hang or crash at launch.'
     );
-    conflictingFiles.push(path.relative(gameDir, path.join(exeDir, 'dxgi.dll')));
+    proposeMove(dxgiPath, 'ReShade in a DirectX 12 Agility SDK game, not installed by this app');
+  } else if (agilitySdkPath && hasDxgi && isOurs(dxgiPath)) {
+    notes.push('This install uses a dxgi.dll hook in a DirectX 12 Agility SDK game, a combination known to hang or crash at launch. If the game does not start, use Restore originals or switch to the Pure Native DLSS route.');
   }
 
   // Check 1b: another mod's proxy DLL in an Agility SDK game. Same deadlock as
@@ -523,33 +570,31 @@ function diagnoseGame(gameDir, exePath) {
     );
   }
 
-  // Check 2: Double ReShade Addon Conflict
-  // The native and feeder routes install the app's own in-game overlay
-  // (DLSS 5 Overlay, F8) beside RenoDX. It is not a second descriptor-heap
-  // hook, so it does not count toward a conflict - but only when this game's
-  // manifest tracks it as ours. Counting it made Crash Doctor undo every
-  // native install (reported Dec 14, 2026, Swapper 2.4.1).
-  const conflictAddons = addons.filter(name => !isOwnOverlay(name, manifest));
-  const hasAddonConflict = conflictAddons.length > 1;
+  // Check 2: more than one ReShade add-on. Ours never count against each other:
+  // the native and feeder routes install RenoDX plus the app's own in-game
+  // overlay (F8), and counting those two made Crash Doctor undo every native
+  // install (reported Dec 14, 2026, Swapper 2.4.1).
+  const otherAddons = addons.filter(name => !isOurs(path.join(exeDir, name)));
+  const hasAddonConflict = otherAddons.length > 0 && addons.length > 1;
   if (hasAddonConflict) {
     rootCauses.push(
-      `Multiple ReShade add-ons (${conflictAddons.join(', ')}) hooked DirectX 12 descriptor heaps simultaneously, causing GPU pipeline resource collision.`
+      `More than one ReShade add-on is loaded, including ${otherAddons.join(', ')}, which this app did not install. Add-ons that hook the same DirectX 12 calls can conflict and crash the game.`
     );
-    for (const addon of conflictAddons) {
-      conflictingFiles.push(path.relative(gameDir, path.join(exeDir, addon)));
-    }
-  } else if (conflictAddons.length === 1 && (hasAgilityConflict || hasNativeSlDlssNr)) {
-    conflictingFiles.push(path.relative(gameDir, path.join(exeDir, conflictAddons[0])));
+  }
+  if (hasAddonConflict) {
+    for (const name of otherAddons) proposeMove(path.join(exeDir, name), 'ReShade add-on not installed by this app');
   }
 
-  // Check 3: DLSS-NR (Neural Reconstruction) injected on unsupported pipeline (NOT when game has native sl.dlss_nr.dll!)
+  // Check 3: a neural rendering runtime beside a game that has no use for it.
+  // Ours is part of the route the person picked, so it is never a conflict.
+  const dlssnrPath = path.join(exeDir, 'nvngx_dlssnr.dll');
   const isGpuAmpereOrTuring = latestDump?.gpuBrand ? /RTX\s*(30|20|16)/i.test(latestDump.gpuBrand) : false;
-  const hasDlssnrConflict = Boolean(hasDlssnr && !hasNativeSlDlssNr && (isGpuAmpereOrTuring || hardwareRayTracingDisabled || nativePluginDlss));
+  const hasDlssnrConflict = Boolean(hasDlssnr && !isOurs(dlssnrPath) && !hasNativeSlDlssNr && (isGpuAmpereOrTuring || hardwareRayTracingDisabled || nativePluginDlss));
   if (hasDlssnrConflict) {
     rootCauses.push(
-      'DLSS-NR (nvngx_dlssnr.dll) was injected into a non-DLSS-NR game directory without native Streamline sl.dlss_nr.dll support, resulting in shader descriptor conflicts.'
+      'nvngx_dlssnr.dll is beside a game that does not ship Streamline DLSS-NR support (sl.dlss_nr.dll). This app did not install it here.'
     );
-    conflictingFiles.push(path.relative(gameDir, path.join(exeDir, 'nvngx_dlssnr.dll')));
+    proposeMove(dlssnrPath, 'DLSS-NR runtime not installed by this app');
   }
 
   // Check 4: Preview / Unstable Neural DLSS DLL (310.9.1.0) on non-DLSS5 Streamline 2.11 games
@@ -568,20 +613,37 @@ function diagnoseGame(gameDir, exePath) {
     rootCauses.push(
       `NVIDIA driver timeouts (nvlddmkm Event ID 153) were logged after DLSS ${dlssVersion} was installed in this game, which loads Streamline 2.11. That pairing has been reported to trigger driver timeouts; rolling DLSS back to the game's original version may help.`
     );
+    const rel = path.relative(gameDir, dlssPath);
+    const original = originalOf(gameDir, manifest, rel);
+    if (record.active && original) {
+      proposedActions.push({
+        id: `rollback:${relKey(rel)}`, type: 'rollback', rel,
+        reason: `put back the game's original DLSS${original.version ? ` ${original.version}` : ''}`
+      });
+    }
   }
 
-  // Check 5: Native DLSS 5 game with stale ReShade manifest or unenabled config.blk neuralRendering
-  const hasStaleReShadeManifest = Boolean(manifest && manifest.route !== 'pure-native' && hasNativeSlDlssNr);
-  if (hasNativeSlDlssNr && needsDagorDlss5Config) {
+  // Check 5: a game with its own DLSS 5 runtime that is not switched on, or
+  // that also carries one of our ReShade installs.
+  if (needsDagorDlss5Config) {
     rootCauses.push(
       `Game natively ships with NVIDIA DLSS 5 Neural Rendering (${dlssVersion || '310.9.16.0'} + Streamline ${slDlssNrVersion || '2.14.16.0'}), but config.blk does not yet have video { neuralRendering:b=yes; driver:t="dx12" } enabled.`
     );
+    proposedActions.push({ id: 'config:config.blk', type: 'config', rel: 'config.blk', reason: 'turn on DirectX 12, neural rendering, DLSS Quality and Reflex, and adjust sharpening, mirror, grass and draw-distance settings' });
   }
-  if (hasStaleReShadeManifest || hasDisabledLegacyModDir) {
-    rootCauses.push(
-      'Stale ReShade proxy manifest or disabled mod artifacts detected in a game that now supports Pure Native DLSS 5 Neural Rendering.'
-    );
+  const hasStaleReShadeManifest = Boolean(manifest && !manifest.noInstall && manifest.route !== 'pure-native' && hasNativeSlDlssNr);
+  if (hasStaleReShadeManifest) {
+    notes.push('This game ships its own DLSS 5 Neural Rendering and also has a ReShade-based install from this app. The Pure Native DLSS route is enough for it; use Restore originals or switch route if you want to change that.');
   }
+  if (hasDisabledLegacyModDir) {
+    notes.push('A _DLSS5_Mod_Disabled folder from an older setup is beside the game. The game does not load it.');
+  }
+  if (latestDump && manifest && !manifest.noInstall && manifest.route !== 'pure-native' &&
+      Date.parse(manifest.date) < latestDump.mtime.getTime()) {
+    notes.push('The latest crash dump is newer than this install. If the crashes started after installing, use Restore originals or switch to the Pure Native DLSS route.');
+  }
+  // Without a readable record there is nowhere to write down a change.
+  if (record.unreadable) proposedActions.length = 0;
 
   const hasCrash = Boolean(latestDump || rootCauses.length > 0);
   const errorCode = latestDump?.deviceRemovedReasonCode ||
@@ -626,242 +688,78 @@ function diagnoseGame(gameDir, exePath) {
     dlssVersion,
     nativePluginDlss: nativePluginDlss ? path.relative(gameDir, nativePluginDlss) : null,
     rootCauses,
-    conflictingFiles: [...new Set(conflictingFiles)],
-    canAutoFix: conflictingFiles.length > 0 || hasCrash || needsDagorDlss5Config || hasStaleReShadeManifest,
-    recommendedAction: hasNativeSlDlssNr
-      ? 'Optimize for Pure Native DLSS 5 Neural Rendering: preserve official nvngx_dlssnr.dll + sl.dlss_nr.dll runtime, purge stale ReShade proxy hooks, and enable DX12 + neuralRendering:b=yes in config.blk.'
-      : (nativePluginDlss
-        ? 'Switch to Pure Native DLSS mode. Safely purge ReShade proxy hooks, duplicate add-ons, and DLSS-NR from the executable folder, preserving the upgraded DLSS DLL inside the native plugin directory.'
-        : 'Remove conflicting proxy injectors and optimize graphics settings for stable execution.')
+    conflictingFiles,
+    notes,
+    missingFiles,
+    proposedActions,
+    canAutoFix: proposedActions.length > 0
   };
 }
 
-// Says what was actually found and changed: the versions read from the game's
-// own DLSS-NR and Streamline files, and whether config.blk was edited.
-function nativeDlss5Message(kept, configResult) {
-  const versionOf = (name) => (kept.find(k => path.basename(k.rel).toLowerCase() === name) || {}).version;
-  const nr = versionOf('nvngx_dlssnr.dll');
-  const sl = versionOf('sl.dlss_nr.dll');
-  const runtime = [nr && `DLSS-NR ${nr}`, sl && `Streamline ${sl}`].filter(Boolean).join(' + ');
-  const config = configResult?.updated ? ' DX12 and neuralRendering enabled in config.blk (backup: config.blk.bak).'
-    : configResult?.alreadyOptimized ? ' config.blk already had DX12 and neuralRendering enabled.'
-      : configResult ? ' config.blk could not be updated.' : '';
-  return `Auto-optimization completed: the game's own DLSS 5 Neural Rendering runtime was kept${runtime ? ` (${runtime})` : ''}.${config}`;
+// The game's own copy of a file we replaced, when it is still in the backup.
+function originalOf(gameDir, manifest, rel) {
+  const item = (Array.isArray(manifest?.replaced) ? manifest.replaced : []).find(row => row && relKey(row.rel) === relKey(rel));
+  if (!item || item.kind === 'displaced') return null;
+  try {
+    const file = require('./apply').originalPath(gameDir, manifest, item.rel);
+    return fs.existsSync(file) ? { file, version: item.oldVersion || null } : null;
+  } catch { return null; }
 }
 
 /**
- * Automatically Fixes and Optimizes Game to Pure Native DLSS / DLSS 5 mode
+ * Carries out the proposed actions the person approved, and nothing else.
+ *
+ * Without { confirmed: true, approved: [ids] } it changes nothing and returns
+ * the proposal. The game is diagnosed again first, so an approval only counts
+ * for something that is still true. The install record keeps its route and its
+ * list of installed files: this never undoes an install.
  */
 async function optimizeGame(gameDir, options = {}) {
-  const diagnosis = diagnoseGame(gameDir);
-  const manifestPath = path.join(gameDir, '_DLSS5_Backup', 'manifest.json');
-  let manifest = null;
-
-  if (fs.existsSync(manifestPath)) {
-    try {
-      manifest = JSON.parse(fs.readFileSync(manifestPath, 'utf8').replace(/^\uFEFF/, ''));
-    } catch {}
+  const diagnosis = diagnoseGame(gameDir, options.exePath);
+  const nothing = { moved: [], rolledBack: [], engineConfigOptimization: null, diagnosis };
+  if (options.confirmed !== true || !Array.isArray(options.approved)) {
+    return { ok: false, code: 'crashDoctorNeedsApproval', ...nothing };
   }
+  const approved = new Set(options.approved);
+  const todo = diagnosis.proposedActions.filter(action => approved.has(action.id));
+  if (!todo.length) return { ok: true, ...nothing };
 
-  const removed = [];
-  const kept = [];
-  let exePath = manifest?.game?.exe ? path.join(gameDir, manifest.game.exe) : null;
-  if (!exePath && fs.existsSync(path.join(gameDir, 'win64', 'aces.exe'))) {
-    exePath = path.join(gameDir, 'win64', 'aces.exe');
-  }
-  const exeDir = exePath ? path.dirname(exePath) : gameDir;
-  const hasNativeSlDlssNr = fs.existsSync(path.join(exeDir, 'sl.dlss_nr.dll'));
+  const core = require('./apply');
+  const { manifest: current, active } = readManifest(gameDir);
+  // Our files are here under a retired record. A new record would hide it and
+  // with it the only way to restore them.
+  if (current && !active) return { ok: false, code: 'crashDoctorRestoreFirst', ...nothing };
+  const exePath = current?.game?.exe ? path.join(gameDir, current.game.exe) : options.exePath;
+  if (!exePath) return { ok: false, code: 'crashDoctorNoExe', ...nothing };
 
-  // 1. Files to remove from exeDir to eliminate proxy hook conflicts
-  // NEVER purge nvngx_dlssnr.dll when the game has native Streamline DLSS-NR (sl.dlss_nr.dll)!
-  const filesToPurge = [
-    'dxgi.dll',
-    'renodx-dlss5.addon64',
-    'renodx-dlss.addon64',
-    'dlss5-feed.addon64',
-    'dlss5-feed.cfg',
-    ...(hasNativeSlDlssNr ? [] : ['nvngx_dlssnr.dll']),
-    'ReShade.ini',
-    'ReShade.log'
-  ];
-
-  // Also include any dlss5-lab-overlay-*.addon64
-  if (fs.existsSync(exeDir)) {
-    try {
-      const existing = fs.readdirSync(exeDir);
-      for (const f of existing) {
-        if (/^dlss5-lab-overlay.*\.addon64$/i.test(f) || /^renodx.*\.addon64$/i.test(f) || /^dlss5-feed.*\.addon64$/i.test(f)) {
-          if (!filesToPurge.includes(f)) filesToPurge.push(f);
-        }
-      }
-    } catch {}
-  }
-
-  // Purge the conflicting files
-  for (const name of filesToPurge) {
-    const target = path.join(exeDir, name);
-    // A proxy from another mod has no backup here; deleting it would be final.
-    if (PROXY_NAMES.test(name) && fs.existsSync(target) && classifyProxy(gameDir, target, manifest).foreign) continue;
-    if (fs.existsSync(target)) {
-      try {
-        fs.unlinkSync(target);
-        const rel = path.relative(gameDir, target);
-        if (!removed.includes(rel)) removed.push(rel);
-      } catch (err) {
-        // EPERM or busy
-      }
-    }
-  }
-
-  // Clean up legacy _DLSS5_Mod_Disabled inside exeDir by moving it into _DLSS5_Backup/legacy_disabled_mod
-  const disabledModDir = path.join(exeDir, '_DLSS5_Mod_Disabled');
-  if (fs.existsSync(disabledModDir)) {
-    const archiveDir = path.join(gameDir, '_DLSS5_Backup', 'legacy_disabled_mod');
-    try {
-      if (!fs.existsSync(path.dirname(archiveDir))) fs.mkdirSync(path.dirname(archiveDir), { recursive: true });
-      fs.renameSync(disabledModDir, archiveDir);
-      removed.push(path.relative(gameDir, disabledModDir));
-    } catch {}
-  }
-
-  // Also purge any conflicting files identified during diagnosis across subdirectories
-  if (diagnosis?.conflictingFiles) {
-    for (const rel of diagnosis.conflictingFiles) {
-      const target = path.isAbsolute(rel) ? rel : path.join(gameDir, rel);
-      if (PROXY_NAMES.test(path.basename(target)) && fs.existsSync(target) && classifyProxy(gameDir, target, manifest).foreign) continue;
-      if (fs.existsSync(target)) {
-        try {
-          fs.unlinkSync(target);
-          const relPath = path.relative(gameDir, target);
-          if (!removed.includes(relPath)) removed.push(relPath);
-        } catch (err) {}
-      }
-    }
-  }
-
-  // 2. Handle DLSS file: rollback unstable 310.9.1.0 preview builds on non-DLSS5 games,
-  //    or preserve official 310.9.16.0 native DLSS 5 runtime on native DLSS-NR games.
-  const nativePlugin = findNativeDlssPlugin(gameDir);
-  if (nativePlugin && fs.existsSync(nativePlugin)) {
-    let currentVer = pe.getFileVersion(nativePlugin);
-    // Rolled back only with evidence (see previewDlssSuspect) - never because of
-    // the version alone, or this undoes the swapper's own DLSS swap.
-    if (previewDlssSuspect(nativePlugin, exeDir, hasNativeSlDlssNr)) {
-      const relPath = path.relative(gameDir, nativePlugin);
-      let restored = false;
-      if (manifest?.replaced) {
-        const rep = manifest.replaced.find(r => r.rel.toLowerCase() === relPath.toLowerCase());
-        if (rep) {
-          const origBackup = path.join(gameDir, '_DLSS5_Backup', manifest.backupPrefix || '', rep.rel);
-          if (fs.existsSync(origBackup)) {
-            try {
-              fs.copyFileSync(origBackup, nativePlugin);
-              currentVer = pe.getFileVersion(nativePlugin);
-              restored = true;
-            } catch {}
-          }
-        }
-      }
-      kept.push({
-        rel: relPath,
-        version: currentVer,
-        revertedPreview: restored
-      });
-    } else {
-      kept.push({
-        rel: path.relative(gameDir, nativePlugin),
-        version: currentVer
-      });
-    }
-  }
-
-  // Record native DLSS 5 Neural Rendering DLLs when present
-  if (hasNativeSlDlssNr) {
-    for (const nativeFile of ['nvngx_dlssnr.dll', 'nvngx_dlssd.dll', 'nvngx_dlssg.dll', 'sl.dlss_nr.dll', 'sl.interposer.dll']) {
-      const full = path.join(exeDir, nativeFile);
-      if (fs.existsSync(full)) {
-        const rel = path.relative(gameDir, full);
-        if (!kept.some(k => k.rel.toLowerCase() === rel.toLowerCase())) {
-          kept.push({
-            rel,
-            version: pe.getFileVersion(full)
-          });
-        }
-      }
-    }
-  }
-
-  // Also check replaced files from manifest
-  if (manifest?.replaced) {
-    for (const rep of manifest.replaced) {
-      const full = path.join(gameDir, rep.rel);
-      if (fs.existsSync(full) && !kept.some(k => k.rel.toLowerCase() === rep.rel.toLowerCase())) {
-        kept.push({
-          rel: rep.rel,
-          version: pe.getFileVersion(full) || rep.newVersion
-        });
-      }
-    }
-  }
-
-  // 3. Optimize Dagor Engine config.blk if present
+  const moved = [];
+  const rolledBack = [];
   let engineConfigOptimization = null;
-  if (hasNativeSlDlssNr && fs.existsSync(path.join(gameDir, 'config.blk'))) {
-    engineConfigOptimization = optimizeDagorConfigBlk(gameDir);
-  }
-
-  // 4. Update manifest.json cleanly
-  if (manifest) {
-    // Filter out removed files (and native DLSS-NR runtime when natively supported) from manifest.added
-    if (Array.isArray(manifest.added)) {
-      manifest.added = manifest.added.filter(addedRel => {
-        const full = path.join(gameDir, addedRel);
-        if (hasNativeSlDlssNr && /nvngx_dlssnr\.dll$/i.test(addedRel)) return false;
-        return fs.existsSync(full) && !removed.some(r => r.toLowerCase() === addedRel.toLowerCase());
-      });
+  await journal.transaction(gameDir, async () => {
+    const manifest = core.beginManifest(gameDir, exePath, current?.game?.api || options.api || 'dxgi');
+    if (current) { manifest.game = current.game; manifest.date = current.date; }
+    if (!current || current.noInstall) manifest.noInstall = true;
+    for (const action of todo) {
+      const target = journal.safePath(gameDir, action.rel);
+      if (action.type === 'move') {
+        moved.push(await core.displaceFile(manifest, gameDir, target));
+      } else if (action.type === 'rollback') {
+        const original = originalOf(gameDir, manifest, action.rel);
+        if (!original) throw Object.assign(new Error('errBackupInvalid'), { code: 'errBackupInvalid' });
+        await journal.capture(gameDir, target);
+        await fs.promises.chmod(target, 0o666).catch(() => {});
+        await fs.promises.copyFile(original.file, target);
+        rolledBack.push({ rel: action.rel, version: original.version });
+      } else if (action.type === 'config') {
+        await core.trackBeforeWrite(manifest, gameDir, target, { kind: 'config', oldVersion: null });
+        const copy = `${target}.bak`;
+        if (!fs.existsSync(copy)) await core.trackBeforeWrite(manifest, gameDir, copy, { kind: 'config' });
+        engineConfigOptimization = optimizeDagorConfigBlk(gameDir);
+      }
     }
-
-    manifest.route = 'pure-native';
-    manifest.reshade = {
-      installedByUs: false,
-      file: null,
-      filesAdded: []
-    };
-    delete manifest.labOverlay;
-
-    try {
-      fs.writeFileSync(manifestPath, JSON.stringify(manifest, null, 2), 'utf8');
-    } catch {}
-  }
-
-  // 5. Save optimization record
-  const profilesDir = path.join(gameDir, '_DLSS5_Backup', '.profiles');
-  try {
-    if (!fs.existsSync(profilesDir)) fs.mkdirSync(profilesDir, { recursive: true });
-    const optRecord = {
-      optimized: true,
-      mode: hasNativeSlDlssNr ? 'pure-native-dlss5' : 'pure-native',
-      timestamp: new Date().toISOString(),
-      previousCrash: diagnosis.errorCode,
-      removedHooks: removed,
-      retainedDlss: kept,
-      engineConfigOptimization
-    };
-    fs.writeFileSync(path.join(profilesDir, 'optimization.json'), JSON.stringify(optRecord, null, 2), 'utf8');
-  } catch {}
-
-  return {
-    ok: true,
-    mode: hasNativeSlDlssNr ? 'pure-native-dlss5' : 'pure-native',
-    message: hasNativeSlDlssNr
-      ? nativeDlss5Message(kept, engineConfigOptimization)
-      : 'Auto-fix completed successfully. Game profile optimized to Pure Native DLSS mode.',
-    removed,
-    kept,
-    engineConfigOptimization,
-    previousCrash: diagnosis.errorCode,
-    diagnosis
-  };
+    await core.saveActiveManifest(gameDir, manifest);
+  });
+  return { ok: true, moved, rolledBack, engineConfigOptimization, diagnosis: diagnoseGame(gameDir, options.exePath) };
 }
 
 module.exports = {
@@ -871,6 +769,7 @@ module.exports = {
   PROXY_NAMES,
   diagnoseGame,
   optimizeGame,
+  ownedFiles,
   optimizeDagorConfigBlk,
   findCrashDumps,
   parseGpuCrashDump,
