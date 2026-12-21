@@ -439,6 +439,7 @@ function overlayLibrary() {
 // The in-game overlay draws its panel in an offscreen window here and streams
 // the frames over a local pipe, so the bridge lives as long as the app does.
 let overlayBridge;
+const overlayFolder = () => require('./src/core/overlay-home').overlayHome(app.getPath('appData'), app.getPath('userData'));
 let quitting = false;
 
 // #365: on some machines the window repaints with stale tiles - rows from
@@ -463,7 +464,7 @@ app.whenReady().then(async () => {
   if (loadState().closeToTray !== false) ensureTray();
   if (communityUsed()) startNotices();
   try {
-    overlayBridge = await require('./src/overlay-bridge')({ BrowserWindow, userData: app.getPath('userData') });
+    overlayBridge = await require('./src/overlay-bridge')({ BrowserWindow, userData: overlayFolder() });
     if (quitting) overlayBridge.close();
   } catch (error) {
     if (!quitting) console.error('Overlay bridge:', error.message);
@@ -2156,7 +2157,7 @@ ipcMain.handle('install', (event, dir, exePath, requestedRoute, requestedApi) =>
   let overlayWanted = false;
   // An unreadable preference means the overlay is off. A DLSS install must not
   // fail because of it.
-  try { overlayWanted = require('./src/overlay-preferences').read(app.getPath('userData')).enabled === true; } catch {}
+  try { overlayWanted = require('./src/overlay-preferences').read(overlayFolder()).enabled === true; } catch {}
 
   let overlayPlan = null;
   if (overlayWanted) {

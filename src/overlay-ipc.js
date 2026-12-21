@@ -13,6 +13,8 @@ module.exports = function registerOverlayIpc({ app, ipcMain, dialog, shell, wind
   const forbidden = () => [appRoot, app.isPackaged ? path.dirname(app.getPath('exe')) : appRoot];
   const library = () => createOverlayLibrary(path.join(app.getPath('userData'), 'overlay-library'),
     builtin(), forbidden());
+  // The game reads these settings from the add-on's folder, not from this app's.
+  const overlayFolder = () => require('./core/overlay-home').overlayHome(app.getPath('appData'), app.getPath('userData'));
   const handle = (name, fn) => ipcMain.handle(`overlay-${name}`, async (_event, ...args) => {
     try { return { ok: true, value: await fn(...args) }; }
     catch (error) { return { ok: false, error: error.message }; }
@@ -32,8 +34,8 @@ module.exports = function registerOverlayIpc({ app, ipcMain, dialog, shell, wind
     catch { addon = false; }
     return { ...state, addon, addonFile };
   });
-  handle('preferences',()=>require('./overlay-preferences').read(app.getPath('userData')));
-  handle('save-preferences',patch=>require('./overlay-preferences').save(app.getPath('userData'),patch));
+  handle('preferences',()=>require('./overlay-preferences').read(overlayFolder()));
+  handle('save-preferences',patch=>require('./overlay-preferences').save(overlayFolder(),patch));
   handle('add', async () => {
     const picked = await dialog.showOpenDialog(window(), { title: 'Add a custom ReShade overlay', properties: ['openFile'], filters: [{ name: 'ReShade native add-ons', extensions: ['addon64', 'addon32'] }] });
     if (picked.canceled) return null;
