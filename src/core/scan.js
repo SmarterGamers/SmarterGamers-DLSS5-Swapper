@@ -645,10 +645,12 @@ async function scanGame(gameDir) {
   const chosen = exeCandidates[0] || null;
   const primaryDlss = selectPrimaryDlss(dlssFiles, chosen);
 
-  const exeDir = chosen ? path.dirname(chosen.path) : gameDir;
-  const hasAgilitySdk = Boolean(require('./agility-sdk').agilitySdkPath(gameDir, exeDir));
-  if (chosen) chosen.hasAgilitySdk = hasAgilitySdk;
-  for (const cand of exeCandidates) cand.hasAgilitySdk = hasAgilitySdk;
+  // Each executable has its own answer: a game can ship one build with the
+  // Agility SDK beside it and one without (#11). The installer checks the
+  // folder of the executable that was picked, and so does this.
+  const { agilitySdkPath } = require('./agility-sdk');
+  for (const cand of exeCandidates) cand.hasAgilitySdk = Boolean(agilitySdkPath(gameDir, path.dirname(cand.path)));
+  const hasAgilitySdk = chosen ? chosen.hasAgilitySdk : Boolean(agilitySdkPath(gameDir, gameDir));
   // When nothing turned up, say which kind of folder this actually is instead
   // of leaving the user to guess.
   let emptyReason = null;
