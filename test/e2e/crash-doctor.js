@@ -40,7 +40,7 @@ async function main() {
   const beside = game('Fake GTA', 'FakeGTA.exe', 'nvngx_dlss.dll');
   const plugin = game('Fake Invincible', 'TheGame/Binaries/Win64/TheGame-Win64-Shipping.exe', 'TheGame/Plugins/Marketplace/DLSS/Binaries/ThirdParty/Win64/nvngx_dlss.dll');
   fs.writeFileSync(path.join(beside.dir, 'old.dmp'), 'dump'); fs.utimesSync(path.join(beside.dir, 'old.dmp'), new Date('2025-01-01'), new Date('2025-01-01'));
-  fs.writeFileSync(path.join(profile, 'library.json'), JSON.stringify({ manual: [beside.dir, plugin.dir], folders: [], autoScanDrives: false, lang: 'en' }));
+  fs.writeFileSync(path.join(profile, 'library.json'), JSON.stringify({ manual: [beside.dir, plugin.dir], folders: [], excludedRoots: [], posters: {}, hidden: [], recents: [], scans: {}, autoScanDrives: false, lang: 'en' }));
   const app = spawn(path.join(repo, 'node_modules/electron/dist/electron.exe'), [repo, `--user-data-dir=${profile}`, '--remote-debugging-port=9237'], { stdio: 'ignore' });
   let failed = 0; const check = (ok, what) => { console.log((ok ? 'PASS ' : 'FAIL ') + what); if (!ok) failed++; };
   try {
@@ -60,7 +60,8 @@ async function main() {
     const rec = g => JSON.parse(fs.readFileSync(path.join(g.dir, '_DLSS5_Backup/manifest.json'), 'utf8'));
     const files = g => fs.readdirSync(path.dirname(g.exe));
     const ours = g => ['dxgi.dll', 'renodx-dlss5.addon64', 'nvngx_dlssnr.dll'].every(f => files(g).includes(f)) && files(g).some(f => /^dlss5-lab-overlay-.*\.addon64$/.test(f));
-    console.log('games in app:', await run('return state.games.map(g=>g.name)'));
+    const listed = await run('return state.games.map(g=>g.name)');
+    if (listed.length !== 2) throw new Error('the throwaway games did not load: ' + JSON.stringify(listed) + ' ' + errors.join(' | '));
     for (const g of [beside, plugin]) {
       const name = path.basename(g.dir), clean = snap(g.dir);
       const log = await install(g, 'native');
