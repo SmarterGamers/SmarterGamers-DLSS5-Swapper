@@ -672,7 +672,7 @@ async function scanGame(gameDir) {
     try {
       const data = JSON.parse(fs.readFileSync(activeManifest, 'utf8').replace(/^\uFEFF/, ''));
       install = {
-        route: data.route || (data.game && data.game.bitness === 32 ? 'feeder' : 'native'),
+        route: data.noInstall ? null : data.route || (data.game && data.game.bitness === 32 ? 'feeder' : 'native'),
         api: data.game && data.game.api,
         exe: data.game && data.game.exe,
         previousReShadeRoute: data.previousReShadeRoute || null,

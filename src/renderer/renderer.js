@@ -945,29 +945,16 @@ async function openSheet(dir, keepLog = false) {
   $('overlay').classList.remove('hidden');
   $('sheet').innerHTML = '<div class="pad" style="color:var(--dim)">Reading the folder…</div>';
 
-  let [d, art] = await Promise.all([
+  const [d, art] = await Promise.all([
     window.lab.details(dir),
     window.lab.artFetch(dir, g.name, g.appid)
   ]);
   if (sheetGame !== g) return;
   sheetDetails = d;
 
-  let autoOptimized = false;
-  let autoOptDetails = null;
-  if (d.crashDiagnosis && (d.crashDiagnosis.canAutoFix || (d.crashDiagnosis.conflictingFiles && d.crashDiagnosis.conflictingFiles.length > 0) || d.crashDiagnosis.hasAgilityConflict || d.crashDiagnosis.hasAddonConflict)) {
-    try {
-      const autoRes = await window.lab.optimizeGameProfile(dir);
-      if (autoRes && autoRes.ok) {
-        autoOptimized = true;
-        autoOptDetails = autoRes;
-        d = await window.lab.details(dir);
-        if (sheetGame !== g) return;
-        sheetDetails = d;
-      }
-    } catch (e) {
-      console.warn('[Auto-Optimizer on Open]', e);
-    }
-  }
+  // Opening a game's sheet only reads. Crash Doctor's changes used to run here
+  // on their own and silently undid every Native DLSS (RenoDX) install right
+  // after it finished (reported Dec 14, 2026, Swapper 2.4.1).
   if (!exeChoice.has(dir) && d.installedExe) {
     const installed = d.exes.find((item) => item.rel.toLowerCase() === String(d.installedExe).toLowerCase());
     if (installed) exeChoice.set(dir, installed.path);
@@ -988,7 +975,7 @@ async function openSheet(dir, keepLog = false) {
 
   // Theme 2 draws this page itself: same facts, same controls, same ids - a
   // different page rather than a different program.
-  const sheetContext = { d, game: g, art: info, cover, hero, pick, dir, upToDate, inGameDlss, showExeFact, autoOptimized, autoOptDetails };
+  const sheetContext = { d, game: g, art: info, cover, hero, pick, dir, upToDate, inGameDlss, showExeFact };
   const modernSheet = state.skin === 'two' && window.theme2;
   $('sheet').innerHTML = modernSheet ? window.theme2.sheetMarkup(sheetContext) : `
     <div class="hero${hero ? '' : ' empty'}">
@@ -1010,36 +997,7 @@ async function openSheet(dir, keepLog = false) {
 
       ${exePicker(d, dir)}
       <div class="sheet-community" id="sheetCommunity" hidden></div>
-      ${autoOptimized ? `
-        <div class="crash-doctor-box auto-optimized-badge" id="autoOptimizedBox" style="margin:12px 0;padding:12px 14px;border-radius:8px;background:rgba(16,185,129,0.12);border:1px solid rgba(16,185,129,0.35);">
-          <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;">
-            <strong style="color:#10b981;font-size:13px;display:flex;align-items:center;gap:6px;">
-              <svg viewBox="0 0 24 24" style="width:16px;height:16px;fill:none;stroke:#10b981;stroke-width:2"><path d="M22 11.08V12a10 10 0 1 1-5.93-9.14"/><polyline points="22 4 12 14.01 9 11.01"/></svg>
-              Auto-Scanned &amp; Optimized (Pure Native DLSS Active)
-            </strong>
-            <span style="font-size:11px;color:#10b981;font-weight:600;">Safe &amp; Ready to Apply</span>
-          </div>
-          <p style="margin:6px 0 0 0;font-size:12px;line-height:1.4;color:var(--text);">Conflicting wrappers (${(autoOptDetails?.purgedFiles || []).map(f => f.name).join(', ') || 'dxgi.dll / addons'}) were automatically purged and profile was optimized for zero crash risk.</p>
-        </div>
-      ` : (d.crashDiagnosis?.crashed || (d.crashDiagnosis?.conflictingFiles && d.crashDiagnosis.conflictingFiles.length > 0)) ? `
-        <div class="crash-doctor-box" id="crashDoctorBox" style="margin:12px 0;padding:12px 14px;border-radius:8px;background:rgba(239,68,68,0.12);border:1px solid rgba(239,68,68,0.35);">
-          <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;margin-bottom:6px;">
-            <strong style="color:#ef4444;font-size:13px;display:flex;align-items:center;gap:6px;">
-              <svg viewBox="0 0 24 24" style="width:16px;height:16px;fill:none;stroke:#ef4444;stroke-width:2"><path d="M12 9v4m0 4h.01M10.29 3.86L1.82 18a2 2 0 001.71 3h16.94a2 2 0 001.71-3L13.71 3.86a2 2 0 00-3.42 0z"/></svg>
-              Crash / Conflict Detected: ${esc(d.crashDiagnosis.errorCode || 'Graphics Device Hung')}
-            </strong>
-            <span style="font-size:11px;color:var(--dim);">${esc(d.crashDiagnosis.engine || '')}</span>
-          </div>
-          <p style="margin:0 0 8px 0;font-size:12px;line-height:1.4;color:var(--text);">${esc(d.crashDiagnosis.errorDescription || 'A GPU crash dump or hook collision was detected.')}</p>
-          ${d.crashDiagnosis.rootCauses?.length ? `<ul style="margin:0 0 10px 0;padding-left:18px;font-size:11.5px;color:var(--dim);">${d.crashDiagnosis.rootCauses.map(c => `<li>${esc(c)}</li>`).join('')}</ul>` : ''}
-          <div style="display:flex;gap:8px;align-items:center;">
-            <button class="btn-crash-fix" id="btnAutoFixCrash" style="background:#ef4444;color:#fff;border:none;border-radius:6px;padding:6px 14px;font-size:12px;font-weight:600;cursor:pointer;display:inline-flex;align-items:center;gap:6px;">
-              <svg viewBox="0 0 24 24" style="width:14px;height:14px;fill:none;stroke:currentColor;stroke-width:2"><path d="M14.7 6.3a1 1 0 000 1.4l1.6 1.6a1 1 0 001.4 0l3.77-3.77a6 6 0 01-7.94 7.94l-6.91 6.91a2.12 2.12 0 01-3-3l6.91-6.91a6 6 0 017.94-7.94l-3.76 3.76z"/></svg>
-              Auto-Fix & Optimize Profile (Pure Native DLSS)
-            </button>
-          </div>
-        </div>
-      ` : ''}
+      ${crashDoctorBox(d.crashDiagnosis)}
       ${installOptions(d, pick, dir)}
 
       <div class="specs" data-title="${esc(t('sheetFacts'))}">
@@ -1084,9 +1042,9 @@ async function openSheet(dir, keepLog = false) {
     } catch (e) { $('statusText').textContent = e.message; } finally { button.disabled = false; }
   };
   const btnAutoFix = $('btnAutoFixCrash');
-  if (btnAutoFix) btnAutoFix.onclick = () => runCrashAutoFix(dir);
+  if (btnAutoFix) btnAutoFix.onclick = () => runCrashDoctor(dir);
   const btnCrashDoctor = $('btnRunCrashDoctor');
-  if (btnCrashDoctor) btnCrashDoctor.onclick = () => runCrashAutoFix(dir);
+  if (btnCrashDoctor) btnCrashDoctor.onclick = () => runCrashDoctor(dir);
   wireNotes();
   wireExePicker(dir);
   const apiSelect = $('apiChoice');
@@ -1183,69 +1141,77 @@ function wireExePicker(dir) {
   };
 }
 
-async function runCrashAutoFix(dir) {
+// What the scan found, on the game's own page. Both themes draw this one box. It
+// describes a result, never something already done, and it offers a button only
+// when there is a change to approve.
+function crashDoctorBox(diag) {
+  if (!diag || !(diag.crashed || diag.conflictingFiles?.length)) return '';
+  const when = diag.latestDump ? new Date(diag.latestDump.mtime).toLocaleDateString() : '';
+  const title = diag.conflictingFiles?.length ? t('crashDoctorConflict')
+    : diag.rootCauses?.length ? t('crashDoctorFinding') : t('crashDoctorDump', when);
+  const facts = [...(diag.rootCauses || []), ...(diag.notes || [])];
+  if (diag.latestDump && diag.errorCode) facts.unshift(`${t('crashDoctorDump', when)}: ${diag.errorCode}`);
+  return `
+    <div class="crash-doctor-box" id="crashDoctorBox" style="margin:12px 0;padding:12px 14px;border-radius:8px;background:rgba(245,158,11,0.12);border:1px solid rgba(245,158,11,0.4);">
+      <strong style="font-size:13px;">${esc(title)}</strong>
+      ${facts.length ? `<ul style="margin:6px 0 8px 0;padding-left:18px;font-size:12px;line-height:1.4;">${facts.map(f => `<li>${esc(f)}</li>`).join('')}</ul>` : ''}
+      <p style="margin:6px 0 0 0;font-size:12px;color:var(--dim);">${esc(t('crashDoctorReadOnly'))}</p>
+      ${diag.proposedActions?.length ? `<button class="ghost sm" id="btnAutoFixCrash" style="margin-top:8px;">${esc(t('crashDoctorReview'))}</button>` : ''}
+    </div>`;
+}
+
+const DOCTOR_ASK = { move: 'crashDoctorAskMove', rollback: 'crashDoctorAskRollback', config: 'crashDoctorAskConfig' };
+
+// Report, then ask, then do only what was approved. Every Crash Doctor button
+// and the right-click menu come through here.
+async function runCrashDoctor(dir) {
   if (jobRunning) return;
   jobRunning = true;
-  const install = $('doInstall');
-  const restoreBtn = $('doRestore');
-  if (install) install.disabled = true;
-  if (restoreBtn) restoreBtn.disabled = true;
-  document.querySelectorAll('#sheet select, #exeSelect, #sheetClose').forEach(e => { e.disabled = true; });
-
+  const locked = [...document.querySelectorAll('#doInstall, #doRestore, #sheet select, #exeSelect, #sheetClose')].filter(e => !e.disabled);
+  locked.forEach(e => { e.disabled = true; });
   jobLines = [];
-  jobLog('--- Crash Doctor & Auto-Optimizer ---');
-  jobLog('Scanning for GPU crash dumps and pipeline collisions...');
-
+  jobLog(t('crashDoctorStart'));
+  let changed = false;
   try {
     const diag = await window.lab.diagnoseGameCrashes(dir);
-    if (diag?.latestDump) {
-      jobLog(`Found crash dump: ${diag.latestDump.file} (${diag.latestDump.crashType})`);
-      if (diag.errorCode) jobLog(`Error Code: ${diag.errorCode}`);
-      if (diag.engine) jobLog(`Engine: ${diag.engine}`);
-      if (diag.gpu) jobLog(`GPU: ${diag.gpu}`);
-      if (diag.latestDump.secondsSinceStart) jobLog(`Uptime prior to crash: ${diag.latestDump.secondsSinceStart}s`);
-    } else {
-      jobLog('No fresh GPU memory dumps found. Checking hook compatibility...');
+    if (!diag?.ok) throw new Error(diag?.error || 'Crash Doctor');
+    if (diag.latestDump) {
+      jobLog(`${t('crashDoctorDump', new Date(diag.latestDump.mtime).toLocaleString())}: ${diag.latestDump.file}${diag.errorCode ? ` - ${diag.errorCode}` : ''}`);
     }
-
-    if (diag?.rootCauses?.length) {
-      jobLog('Diagnosed Root Causes:');
-      for (const cause of diag.rootCauses) {
-        jobLog(` \u2022 ${cause}`);
-      }
+    for (const line of [...(diag.rootCauses || []), ...(diag.notes || [])]) jobLog(` \u2022 ${line}`);
+    const actions = diag.proposedActions || [];
+    if (!actions.length) {
+      jobLog(t(diag.crashed ? 'crashDoctorNoAction' : 'crashDoctorClean'));
+      return;
     }
-
-    if (diag?.conflictingFiles?.length) {
-      jobLog(`Detected ${diag.conflictingFiles.length} conflicting hook file(s):`);
-      for (const cf of diag.conflictingFiles) {
-        jobLog(`   - ${cf}`);
-      }
+    const go = await ask({
+      icon: 'shield', title: t('crashDoctorAskTitle'),
+      body: [...actions.map(a => t(DOCTOR_ASK[a.type], a.rel, a.reason)), t('crashDoctorAskSafe')].join('\n\n'),
+      confirm: t('crashDoctorGo'), cancel: t('crashDoctorLeave'), safeDefault: true
+    });
+    if (!go) { jobLog(t('crashDoctorLeft')); return; }
+    const res = await window.lab.optimizeGameProfile(dir, { confirmed: true, approved: actions.map(a => a.id) });
+    if (!res?.ok) {
+      const text = res?.code && t(res.code) !== res.code ? t(res.code) : (res?.message || res?.code || '');
+      jobLog('failed: ' + text);
+      return;
     }
-
-    jobLog('Executing profile optimization (Pure Native DLSS)...');
-    const optRes = await window.lab.optimizeGameProfile(dir);
-    if (optRes?.ok) {
-      if (optRes.removed?.length) {
-        jobLog(`Purged conflicting hooks: ${optRes.removed.join(', ')}`);
-      }
-      if (optRes.kept?.length) {
-        jobLog(`Preserved upgraded DLSS: ${optRes.kept.map(k => `${k.rel} (${k.version || 'active'})`).join(', ')}`);
-      }
-      jobLog('\u2714 Optimization complete! Game profile switched to Pure Native DLSS mode (100% crash-free).');
-      $('statusText').textContent = t('crashDoctorFixed');
-      const g = state.games.find((x) => x.dir === dir);
-      if (g) { g.cached = await window.lab.scan(dir); renderGames(); renderRecent(); }
-      setTimeout(() => { if (sheetGame?.dir === dir) openSheet(dir, true); }, 500);
-    } else {
-      jobLog(`\u2716 Auto-fix failed: ${optRes?.error || 'Unknown error'}`);
-    }
+    for (const rel of res.moved || []) jobLog(t('crashDoctorMoved', rel));
+    for (const item of res.rolledBack || []) jobLog(t('crashDoctorRolledBack', item.rel, item.version));
+    if (res.engineConfigOptimization?.updated) jobLog(t('crashDoctorConfig'));
+    changed = Boolean(res.moved?.length || res.rolledBack?.length || res.engineConfigOptimization?.updated);
+    jobLog(t(changed ? 'crashDoctorDone' : 'crashDoctorNothing'));
+    if (changed) $('statusText').textContent = t('crashDoctorDone');
   } catch (err) {
-    jobLog(`\u2716 Diagnostic error: ${err.message}`);
+    jobLog('failed: ' + err.message);
   } finally {
     jobRunning = false;
-    if (install) install.disabled = false;
-    if (restoreBtn) restoreBtn.disabled = !sheetDetails?.hasBackup;
-    document.querySelectorAll('#sheet select, #exeSelect, #sheetClose').forEach(e => { e.disabled = false; });
+    locked.forEach(e => { e.disabled = false; });
+  }
+  if (changed) {
+    const g = state.games.find((x) => x.dir === dir);
+    if (g) { g.cached = await window.lab.scan(dir); renderGames(); renderRecent(); }
+    if (sheetGame?.dir === dir) openSheet(dir, true);
   }
 }
 
@@ -1261,21 +1227,12 @@ async function runJob(kind, dir) {
   jobLog(kind === 'install' ? '--- installing ---' : '--- restoring ---');
 
   if (kind === 'install') {
-    jobLog('Pre-flight scan: checking for crash dumps and wrapper collisions...');
+    // Read only: say what is there and carry on. Clearing "conflicts" here used
+    // to remove the install the person already had.
     try {
-      const preDiag = await window.lab.diagnoseGameCrashes(dir);
-      if (preDiag && (preDiag.canAutoFix || (preDiag.conflictingFiles && preDiag.conflictingFiles.length > 0) || preDiag.hasAgilityConflict || preDiag.hasAddonConflict)) {
-        jobLog('Auto-optimizing profile: purging conflicting wrapper hooks before applying...');
-        const optRes = await window.lab.optimizeGameProfile(dir);
-        if (optRes && optRes.ok) {
-          jobLog(`Optimized: purged ${optRes.removedCount} conflicting files. Switched to Pure Native DLSS.`);
-        }
-      } else {
-        jobLog('Pre-flight scan complete: profile clean and optimized.');
-      }
-    } catch (optErr) {
-      jobLog(`Pre-flight optimizer note: ${optErr.message}`);
-    }
+      const found = (await window.lab.diagnoseGameCrashes(dir))?.conflictingFiles?.length || 0;
+      if (found) jobLog(t('crashDoctorInstallNote', found));
+    } catch { /* a scan that fails is not a reason to stop an install */ }
   }
 
   const pick = sheetDetails ? chosenExe(sheetDetails, dir) : null;
@@ -1494,7 +1451,7 @@ async function performGameAction(action, dir) {
     } else if (action === 'diagnose') {
       await openSheet(dir);
       if (sheetGame !== game) return;
-      await runCrashAutoFix(dir);
+      await runCrashDoctor(dir);
     } else if (action === 'open') {
       const error = await window.lab.open(dir);
       if (error) throw new Error(error);
@@ -1580,7 +1537,7 @@ function showGameMenu(game, position, { busy = false } = {}) {
     const menu = $('gameMenu');
     const labels = {
       details: t('menuDetails'), open: t('menuOpen'), copy: t('menuCopyPath'), scan: t('menuScan'),
-      diagnose: t('menuDiagnose') || 'Diagnose & Auto-Fix Crashes',
+      diagnose: t('menuDiagnose') || 'Run Crash Doctor',
       poster: t('menuPoster'), restore: t('restore'), community: t('menuCommunity'), hide: t('menuHide'),
       communityRemove: t('menuCommunityRemove')
     };

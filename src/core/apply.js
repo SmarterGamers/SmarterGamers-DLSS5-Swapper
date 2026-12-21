@@ -47,8 +47,11 @@ function beginManifest(gameDir, exePath, api) {
     if (!previous || previous.version !== 1) throw fail('errBackupInvalid');
   }
 
+  // Set by Crash Doctor on a record that holds only files it moved aside. An
+  // install starting from that record is a first install, so the flag ends here.
+  const { noInstall: _noInstall, ...carried } = previous || {};
   return {
-    ...(previous || {}),
+    ...carried,
     version: 1,
     backupPrefix: previous ? (previous.backupPrefix || '') : `originals/${crypto.randomUUID()}`,
     date: new Date().toISOString(),
@@ -87,8 +90,16 @@ function wasAdded(manifest, rel) {
   return manifest.added.some((item) => relKey(item) === key);
 }
 
+// A file with an original in the backup is never also "added": restoring both
+// would put the original back and then delete it.
 function rememberAdded(manifest, rel) {
+  if (replacedEntry(manifest, rel)) return;
   if (!wasAdded(manifest, rel)) manifest.added.push(rel);
+}
+
+function replacedEntry(manifest, rel) {
+  const key = relKey(rel);
+  return manifest.replaced.find((row) => relKey(row.rel) === key);
 }
 
 // Keep the first oldVersion forever: it is the version in the backup. Later
@@ -236,8 +247,46 @@ async function trackBeforeWrite(manifest, gameDir, target, meta = {}) {
       });
     }
   } else {
+    // Writing where Crash Doctor moved another mod's file aside: the original
+    // stays in the backup, and what is in the game from here on is ours.
+    const entry = replacedEntry(manifest, rel);
+    if (entry && entry.kind === 'displaced') entry.occupied = true;
     rememberAdded(manifest, rel);
   }
+  return rel;
+}
+
+async function sha256(file) {
+  const hash = crypto.createHash('sha256');
+  for await (const chunk of fs.createReadStream(file)) hash.update(chunk);
+  return hash.digest('hex');
+}
+
+// Move a file this app did not install out of the game and into the backup, so
+// Restore originals puts it back byte for byte. It leaves the game folder only
+// once the copy in the backup has been read back and matches. Run inside a
+// journal transaction: a failure half-way puts everything back.
+async function displaceFile(manifest, gameDir, target) {
+  const rel = path.relative(gameDir, target);
+  journal.safePath(gameDir, rel);
+  const backup = originalPath(gameDir, manifest, rel);
+  const wanted = await sha256(target);
+  if (fs.existsSync(backup) && await sha256(backup) !== wanted) {
+    // The person put a different file back under a name moved aside earlier.
+    // Neither copy may be lost: the older one is kept beside the new one.
+    const older = `${backup}.older-${Date.now()}`;
+    await journal.capture(gameDir, backup);
+    await journal.capture(gameDir, older);
+    await fs.promises.rename(backup, older);
+  }
+  await trackBeforeWrite(manifest, gameDir, target, { kind: 'displaced' });
+  const entry = replacedEntry(manifest, rel);
+  if (!entry || await sha256(backup) !== wanted) throw fail('errBackupInvalid', { rel });
+  entry.kind = 'displaced';
+  delete entry.occupied;
+  await saveActiveManifest(gameDir, manifest);
+  await fs.promises.chmod(target, 0o666).catch(() => {});
+  await fs.promises.unlink(target);
   return rel;
 }
 
@@ -985,7 +1034,10 @@ async function applySwap(config, onLog) {
   return manifest;
 }
 
-async function restoreFiles(gameDir, manifest, onLog) {
+// keepDisplaced: switching backend undoes our own install, not the person's
+// decision to have a conflicting file moved aside. Only Restore originals
+// brings those back.
+async function restoreFiles(gameDir, manifest, onLog, { keepDisplaced = false } = {}) {
   const log = (code, params) => onLog && onLog({ code, params: params || {} });
   if (manifest.version !== 1 || !Array.isArray(manifest.replaced) || !Array.isArray(manifest.added)) throw fail('errBackupInvalid');
   // Validate every path and backup before restoring the first file.
@@ -1000,6 +1052,15 @@ async function restoreFiles(gameDir, manifest, onLog) {
   for (const item of manifest.replaced) {
     const backupPath = originalPath(gameDir, manifest, item.rel);
     const target = journal.safePath(gameDir, item.rel);
+    if (keepDisplaced && item.kind === 'displaced') {
+      if (item.occupied && fs.existsSync(target)) {
+        await journal.capture(gameDir, target);
+        await fs.promises.unlink(target);
+        log('deleted', { rel: item.rel });
+      }
+      delete item.occupied;
+      continue;
+    }
     if (fs.existsSync(backupPath)) {
       await journal.capture(gameDir, target);
       await copyOver(backupPath, target);
@@ -1008,6 +1069,7 @@ async function restoreFiles(gameDir, manifest, onLog) {
   }
   for (const rel of manifest.added) {
     const target = journal.safePath(gameDir, rel);
+    if (replacedEntry(manifest, rel)) continue;
     if (fs.existsSync(target)) {
       await journal.capture(gameDir, target);
       await fs.promises.unlink(target);
@@ -1139,4 +1201,4 @@ async function makeReShadeConfigWritable(exeDir) {
   return cleared;
 }
 
-module.exports = { hookForApi, makeReShadeConfigWritable, applySwap, restore, restoreFiles, recoverableManifest, retireOldShaderCompiler, canWrite, backupRoot, compareVersions, beginManifest, originalPath, copyTracked, writeTracked, saveActiveManifest, enableAddonInIni, trackBeforeWrite };
+module.exports = { hookForApi, makeReShadeConfigWritable, applySwap, restore, restoreFiles, recoverableManifest, retireOldShaderCompiler, canWrite, backupRoot, compareVersions, beginManifest, originalPath, copyTracked, writeTracked, saveActiveManifest, enableAddonInIni, trackBeforeWrite, displaceFile };

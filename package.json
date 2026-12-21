@@ -1,7 +1,7 @@
 {
   "name": "smartergamers-dlss5-swapper",
   "productName": "SmarterGamers DLSS 5 Swapper",
-  "version": "2.4.1",
+  "version": "2.4.2",
   "description": "Open-source DLSS 5 (Neural Rendering) manager and injection utility for PC games",
   "main": "main.js",
   "author": "SmarterGamers <support@smartergamers.com> (https://SmarterGamers.com)",
@@ -35,6 +35,18 @@
     "directories": {
       "output": "dist"
     },
+    "files": [
+      "main.js",
+      "preload.js",
+      "overlay-preload.js",
+      "package.json",
+      "src/**/*",
+      "assets/**/*",
+      "resources/**/*",
+      "LICENSE",
+      "README.md",
+      "THIRD_PARTY_NOTICES.md"
+    ],
     "win": {
       "target": [
         "nsis",
