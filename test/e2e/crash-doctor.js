@@ -52,15 +52,18 @@ async function main() {
     const send = (method, params = {}) => new Promise(r => { waiting.set(++id, r); ws.send(JSON.stringify({ id, method, params })); });
     const run = async js => { const m = await send('Runtime.evaluate', { expression: `(async()=>{${js}})()`, awaitPromise: true, returnByValue: true }); if (m.result?.exceptionDetails) throw new Error(m.result.exceptionDetails.exception?.description); return m.result?.result?.value; };
     const shot = async name => { const m = await send('Page.captureScreenshot', { format: 'png' }); fs.writeFileSync(path.join(shots, name + '.png'), Buffer.from(m.result.data, 'base64')); };
-    await send('Runtime.enable'); await wait(3500);
-    const q = JSON.stringify;
+    await send('Runtime.enable'); const q = JSON.stringify;
+    for (let i = 0; i < 240 && !(await run('return state.games.length')); i++) await wait(500);
+    await wait(3000);
     const idle = async () => { for (let i = 0; i < 400; i++) { const s = await run(`return {b:jobRunning, d:!!document.querySelector('dialog.ask[open]')&&!document.querySelector('dialog.ask').innerText.includes('Leave it alone')}`); if (s.d) await run(`document.querySelector('dialog.ask .ask-go').click()`); if (!s.b) break; await wait(300); } await wait(1500); };
     const install = async (g, route) => { await run(`await openSheet(${q(g.dir)}); routeChoice.set(${q(g.dir)},${q(route)}); await openSheet(${q(g.dir)}); runJob('install',${q(g.dir)});`); await idle(); return run(`return jobLines`); };
     const restore = async g => { await run(`await openSheet(${q(g.dir)}); runJob('restore',${q(g.dir)});`); await idle(); };
     const rec = g => JSON.parse(fs.readFileSync(path.join(g.dir, '_DLSS5_Backup/manifest.json'), 'utf8'));
     const files = g => fs.readdirSync(path.dirname(g.exe));
     const ours = g => ['dxgi.dll', 'renodx-dlss5.addon64', 'nvngx_dlssnr.dll'].every(f => files(g).includes(f)) && files(g).some(f => /^dlss5-lab-overlay-.*\.addon64$/.test(f));
-    const listed = await run('return state.games.map(g=>g.name)');
+    // The app also finds this PC's real games. Only the throwaway ones stay in
+    // its list, so nothing below can reach any other.
+    const listed = await run(`const mine = new Set(${q([beside.dir, plugin.dir])}); state.games = state.games.filter(g => mine.has(g.dir)); renderGames(); return state.games.map(g => g.name)`);
     if (listed.length !== 2) throw new Error('the throwaway games did not load: ' + JSON.stringify(listed) + ' ' + errors.join(' | '));
     for (const g of [beside, plugin]) {
       const name = path.basename(g.dir), clean = snap(g.dir);
