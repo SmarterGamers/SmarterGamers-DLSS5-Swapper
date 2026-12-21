@@ -82,8 +82,8 @@ async function main() {
       await restore(g); check(same(snap(g.dir), clean), `${name}: Restore originals is byte for byte`);
       for (const route of ['pure-native', 'feeder']) {
         const l = await install(g, route); const m = fs.existsSync(path.join(g.dir, '_DLSS5_Backup/manifest.json')) ? rec(g).route : null;
-        if (route === 'feeder' && !l.some(x => /^done/.test(x))) { console.log('INFO feeder did not install on the fake game:', l.slice(-2).join(' | ')); }
-        else check(m === route, `${name}: ${route} installs`);
+        const finished = l.some(x => /^done/.test(x));
+        check(finished && m === route, `${name}: ${route} installs${finished ? '' : ': ' + l.slice(-1)[0]}`);
         if (route === 'pure-native') check(!l.some(x => /runs DirectX 12/.test(x)) , `${name}: pure-native no longer blames DirectX 12 for the missing overlay: ${l.find(x => /overlay/i.test(x)) || '(no overlay line)'}`);
         if (m) await restore(g); check(same(snap(g.dir), clean), `${name}: ${route} restores byte for byte`);
       }
