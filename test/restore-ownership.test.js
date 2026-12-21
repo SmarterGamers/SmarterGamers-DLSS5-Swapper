@@ -8,7 +8,7 @@ const os = require('os');
 const path = require('path');
 const { fakeExe } = require('./e2e/crash-doctor');
 const backends = require('../src/core/backend-manager');
-const { scanGame } = require('../src/core/scan');
+const { scanGame, scanSource } = require('../src/core/scan');
 const routes = require('../src/shared/install-routes');
 
 // A real 64-bit DLL, small enough to copy freely. Its version is what the test says it is.
@@ -126,6 +126,36 @@ test('a Pure Native record written by 2.4.3 or earlier no longer deletes the pla
   assert.strictEqual(read(dir, 'config.blk'), 'engine', 'Crash Doctor\'s change is still undone');
   assert.ok(!fs.existsSync(path.join(dir, 'config.blk.bak')));
 });
+
+// The switch writes the backend's saved settings first and installs after, on
+// the same record. Uses a stand-in for the neural runtime, which is too big to
+// need here.
+for (const route of ['native', 'feeder']) {
+  test(`${route}, Pure Native and back: Restore returns the newest settings and removes ours`, async (t) => {
+    const payload = path.join(__dirname, '..', 'resources', 'payload');
+    const source = scanSource(payload);
+    source.payload = source.payload.map(f => f.name === 'nvngx_dlssnr.dll' ? { ...f, path: DLL, version: '1.0.0.0' } : f);
+    source.hasNeuralRendering = true;
+    const dir = game(t);
+    put(dir, 'Bin/ReShade.ini', '[GENERAL]\r\n; v1\r\n');
+    const names = () => fs.readdirSync(path.join(dir, 'Bin'), { recursive: true }).map(String).sort();
+    const start = names();
+    const install = () => backends.install({
+      gameDir: dir, exePath: path.join(dir, 'Bin', 'Game.exe'), api: 'dxgi', apiLabel: 'DirectX 12', bitness: 64, route, source,
+      reshadeSetup: null, companions: [], installReShade: true, addMissingDlss: true, upgradeReShade: true, reshadeProxy: 'dxgi'
+    });
+    await install();
+    assert.ok(names().length > start.length);
+    await pureNative(dir);
+    assert.deepStrictEqual(names(), start);
+    put(dir, 'Bin/ReShade.ini', '[GENERAL]\r\n; v2\r\n');
+    await install();
+    assert.notStrictEqual(read(dir, 'Bin/ReShade.ini'), '[GENERAL]\r\n; v2\r\n');
+    await backends.restore(dir);
+    assert.strictEqual(read(dir, 'Bin/ReShade.ini'), '[GENERAL]\r\n; v2\r\n');
+    assert.deepStrictEqual(names(), start);
+  });
+}
 
 for (const withSdk of ['A', 'B']) {
   test(`Agility SDK beside ${withSdk}'s executable only counts for that one`, async (t) => {

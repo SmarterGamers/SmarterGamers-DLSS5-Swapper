@@ -124,13 +124,19 @@ function rememberReplacement(manifest, item) {
 // aside stay on the record: nothing has put those back yet. The backups are
 // left on disk and listed as superseded, so a later install at the same path
 // backs up what is there then instead of trusting the old copy.
-function releaseRetired(manifest) {
+// The record already names the backend that is about to be installed: what is
+// tracked on it from here on belongs to that one.
+function releaseRetired(manifest, nextRoute) {
+  const { labOverlay: _labOverlay, ...rest } = manifest;
   const released = manifest.replaced.filter((item) => item.kind !== 'displaced').map((item) => item.rel);
-  manifest.superseded = [...new Set([...(manifest.superseded || []), ...released])];
-  manifest.replaced = manifest.replaced.filter((item) => item.kind === 'displaced');
-  manifest.added = [];
-  manifest.reshade = { installedByUs: false, file: null, filesAdded: [] };
-  delete manifest.labOverlay;
+  return {
+    ...rest,
+    route: nextRoute,
+    superseded: [...new Set([...(manifest.superseded || []), ...released])],
+    replaced: manifest.replaced.filter((item) => item.kind === 'displaced'),
+    added: [],
+    reshade: { installedByUs: false, file: null, filesAdded: [] }
+  };
 }
 
 // 2.4.3 and earlier carried the retired backend's list into the new record.
