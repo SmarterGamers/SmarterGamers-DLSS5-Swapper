@@ -35,6 +35,18 @@
     "directories": {
       "output": "dist"
     },
+    "files": [
+      "main.js",
+      "preload.js",
+      "overlay-preload.js",
+      "package.json",
+      "src/**/*",
+      "assets/**/*",
+      "resources/**/*",
+      "LICENSE",
+      "README.md",
+      "THIRD_PARTY_NOTICES.md"
+    ],
     "win": {
       "target": [
         "nsis",

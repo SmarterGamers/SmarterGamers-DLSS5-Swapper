@@ -41,7 +41,9 @@ async function main() {
   const plugin = game('Fake Invincible', 'TheGame/Binaries/Win64/TheGame-Win64-Shipping.exe', 'TheGame/Plugins/Marketplace/DLSS/Binaries/ThirdParty/Win64/nvngx_dlss.dll');
   fs.writeFileSync(path.join(beside.dir, 'old.dmp'), 'dump'); fs.utimesSync(path.join(beside.dir, 'old.dmp'), new Date('2025-01-01'), new Date('2025-01-01'));
   fs.writeFileSync(path.join(profile, 'library.json'), JSON.stringify({ manual: [beside.dir, plugin.dir], folders: [], excludedRoots: [], posters: {}, hidden: [], recents: [], scans: {}, autoScanDrives: false, lang: 'en' }));
-  const app = spawn(path.join(repo, 'node_modules/electron/dist/electron.exe'), [repo, `--user-data-dir=${profile}`, '--remote-debugging-port=9237'], { stdio: 'ignore' });
+  // SG_E2E_EXE: check a packaged build instead of the source folder.
+  const built = process.env.SG_E2E_EXE;
+  const app = spawn(built || path.join(repo, 'node_modules/electron/dist/electron.exe'), [...(built ? [] : [repo]), `--user-data-dir=${profile}`, '--remote-debugging-port=9237'], { stdio: 'ignore' });
   let failed = 0; const check = (ok, what) => { console.log((ok ? 'PASS ' : 'FAIL ') + what); if (!ok) failed++; };
   try {
     let page; for (let i = 0; i < 40 && !page; i++) { await wait(500); try { page = (await (await fetch('http://127.0.0.1:9237/json')).json()).find(t => t.type === 'page' && t.url.endsWith('renderer/index.html')); } catch {} }
