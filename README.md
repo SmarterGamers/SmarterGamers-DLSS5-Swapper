@@ -61,7 +61,7 @@ Submitted to the Windows Package Manager community repository and pending Micros
 ```cmd
 winget install --id SmarterGamers.DLSS5Swapper -e
 ```
-Until then you can install from the manifest in this repo: download the [`manifests/s/SmarterGamers/DLSS5Swapper/2.4.3`](manifests/s/SmarterGamers/DLSS5Swapper/2.4.3) folder, enable local manifests once from an **administrator** prompt with `winget settings --enable LocalManifestFiles`, then run `winget install --manifest <path to that folder>`. (`--manifest` takes a folder or file on your PC, not a web link.)
+Until then you can install from the manifest in this repo: download the [`manifests/s/SmarterGamers/DLSS5Swapper/2.4.4`](manifests/s/SmarterGamers/DLSS5Swapper/2.4.4) folder, enable local manifests once from an **administrator** prompt with `winget settings --enable LocalManifestFiles`, then run `winget install --manifest <path to that folder>`. (`--manifest` takes a folder or file on your PC, not a web link.)
 
 ### Method 3: Direct Download (.exe)
 Download and run the installer directly from our official GitHub release:

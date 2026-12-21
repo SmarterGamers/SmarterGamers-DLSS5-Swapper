@@ -20,12 +20,12 @@ try {
 } catch {
     Write-Warning "Could not fetch release metadata from GitHub API. Falling back to default release..."
     $release = @{
-        tag_name = "v2.4.3"
+        tag_name = "v2.4.4"
         assets = @(
             @{
-                name = "SmarterGamers.DLSS.5.Swapper.Setup.2.4.3.exe"
-                browser_download_url = "https://github.com/$repo/releases/download/v2.4.3/SmarterGamers.DLSS.5.Swapper.Setup.2.4.3.exe"
-                digest = "sha256:39d72313bf23af0d61734fb457f02e2bb74ad1bff99747e5a8e1a6c5cad8146c"
+                name = "SmarterGamers.DLSS.5.Swapper.Setup.2.4.4.exe"
+                browser_download_url = "https://github.com/$repo/releases/download/v2.4.4/SmarterGamers.DLSS.5.Swapper.Setup.2.4.4.exe"
+                digest = "sha256:878683BF3DDED31C146558968E495C7F56666F509BDF24E92B81F033B8510281"
             }
         )
     }
