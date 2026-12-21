@@ -49,15 +49,15 @@ function beginManifest(gameDir, exePath, api) {
 
   // Set by Crash Doctor on a record that holds only files it moved aside. An
   // install starting from that record is a first install, so the flag ends here.
-  const { noInstall: _noInstall, ...carried } = previous || {};
+  const { noInstall: _noInstall, ...carried } = previous ? withoutStaleClaims(previous) : {};
   return {
     ...carried,
     version: 1,
     backupPrefix: previous ? (previous.backupPrefix || '') : `originals/${crypto.randomUUID()}`,
     date: new Date().toISOString(),
     game: { dir: gameDir, exe: path.relative(gameDir, exePath), api },
-    replaced: Array.isArray(previous && previous.replaced) ? [...previous.replaced] : [],
-    added: Array.isArray(previous && previous.added) ? [...previous.added] : [],
+    replaced: Array.isArray(carried.replaced) ? [...carried.replaced] : [],
+    added: Array.isArray(carried.added) ? [...carried.added] : [],
     addedDirs: Array.isArray(previous && previous.addedDirs) ? [...previous.addedDirs] : [],
     reshade: {
       installedByUs: false,
@@ -108,6 +108,7 @@ function replacedEntry(manifest, rel) {
 function rememberReplacement(manifest, item) {
   if (wasAdded(manifest, item.rel)) return;
   const key = relKey(item.rel);
+  if (isSuperseded(manifest, item.rel)) manifest.superseded = manifest.superseded.filter((rel) => relKey(rel) !== key);
   const previous = manifest.replaced.find((row) => relKey(row.rel) === key);
   if (previous) {
     previous.newVersion = item.newVersion;
@@ -115,6 +116,57 @@ function rememberReplacement(manifest, item) {
     return;
   }
   manifest.replaced.push(item);
+}
+
+// Ownership ends when a backend is retired (#10). Its own files have just been
+// deleted and the originals are back in the game, so whatever turns up at those
+// paths later belongs to the player or the game. Only files Crash Doctor moved
+// aside stay on the record: nothing has put those back yet. The backups are
+// left on disk and listed as superseded, so a later install at the same path
+// backs up what is there then instead of trusting the old copy.
+// The record already names the backend that is about to be installed: what is
+// tracked on it from here on belongs to that one.
+function releaseRetired(manifest, nextRoute) {
+  const { labOverlay: _labOverlay, ...rest } = manifest;
+  const released = manifest.replaced.filter((item) => item.kind !== 'displaced').map((item) => item.rel);
+  return {
+    ...rest,
+    route: nextRoute,
+    superseded: [...new Set([...(manifest.superseded || []), ...released])],
+    replaced: manifest.replaced.filter((item) => item.kind === 'displaced'),
+    added: [],
+    reshade: { installedByUs: false, file: null, filesAdded: [] }
+  };
+}
+
+// 2.4.3 and earlier carried the retired backend's list into the new record.
+// Pure Native only ever replaces DLSS runtimes that are already in the game, and
+// Crash Doctor can add files it moved aside and the engine's config.blk. Every
+// other claim on a Pure Native record is one of those leftovers.
+function withoutStaleClaims(manifest) {
+  if (manifest.route !== 'pure-native' || !Array.isArray(manifest.replaced) || !Array.isArray(manifest.added)) return manifest;
+  const own = (item) => item.kind === 'displaced' || /(^|[\\/])(nvngx_dlss(d|g|nr)?\.dll|config\.blk(\.bak)?)$/i.test(item.rel);
+  const stale = manifest.replaced.filter((item) => !own(item)).map((item) => item.rel);
+  return { ...manifest, added: manifest.added.filter((rel) => /(^|[\\/])config\.blk\.bak$/i.test(rel)), replaced: manifest.replaced.filter(own),
+    superseded: [...new Set([...(manifest.superseded || []), ...stale])] };
+}
+
+function isSuperseded(manifest, rel) {
+  const key = relKey(rel);
+  return (manifest.superseded || []).some((item) => relKey(item) === key);
+}
+
+// Back up the file that is about to be replaced. An existing backup is the
+// genuine original and is never overwritten, unless its backend was retired and
+// the file in the game has changed since. The new copy is finished before it
+// takes the old one's place.
+async function keepOriginal(manifest, gameDir, rel, target) {
+  const backup = originalPath(gameDir, manifest, rel);
+  if (!fs.existsSync(backup)) return copyOver(target, backup);
+  if (!isSuperseded(manifest, rel) || await sha256(backup) === await sha256(target)) return;
+  const fresh = `${backup}.new`;
+  await copyOver(target, fresh);
+  await fs.promises.rename(fresh, backup);
 }
 
 function fail(code, params) {
@@ -203,8 +255,7 @@ async function backupReShadeConfig(gameDir, exeDir, manifest) {
     if (!fs.existsSync(target)) continue;
     const rel = path.relative(gameDir, target);
     if (rel.startsWith('..')) continue;
-    const backupPath = originalPath(gameDir, manifest, rel);
-    if (!fs.existsSync(backupPath)) await copyOver(target, backupPath);
+    await keepOriginal(manifest, gameDir, rel, target);
     rememberReplacement(manifest, { rel, kind: 'config' });
   }
 }
@@ -237,8 +288,7 @@ async function trackBeforeWrite(manifest, gameDir, target, meta = {}) {
   rememberMissingParents(manifest, gameDir, target);
   if (fs.existsSync(target)) {
     if (!wasAdded(manifest, rel)) {
-      const backupPath = originalPath(gameDir, manifest, rel);
-      if (!fs.existsSync(backupPath)) await copyOver(target, backupPath);
+      await keepOriginal(manifest, gameDir, rel, target);
       rememberReplacement(manifest, {
         rel,
         oldVersion: meta.oldVersion === undefined ? pe.getFileVersion(target) : meta.oldVersion,
@@ -862,8 +912,7 @@ async function applySwap(config, onLog) {
         log('skipNewerVersion', { rel, version: current, ours: item.version });
         continue;
       }
-      const backupPath = originalPath(gameDir, manifest, rel);
-      if (!wasAdded(manifest, rel) && !fs.existsSync(backupPath)) await copyOver(dest, backupPath);
+      if (!wasAdded(manifest, rel)) await keepOriginal(manifest, gameDir, rel, dest);
       rememberReplacement(manifest, { rel, oldVersion: current, newVersion: item.version });
       log('replaced', { rel, from: current, to: item.version });
     } else {
@@ -902,8 +951,7 @@ async function applySwap(config, onLog) {
     const dest = path.join(exeDir, addonName);
     const rel = path.relative(gameDir, dest);
     if (fs.existsSync(dest)) {
-      const backupPath = originalPath(gameDir, manifest, rel);
-      if (!wasAdded(manifest, rel) && !fs.existsSync(backupPath)) await copyOver(dest, backupPath);
+      if (!wasAdded(manifest, rel)) await keepOriginal(manifest, gameDir, rel, dest);
       rememberReplacement(manifest, {
         rel,
         oldVersion: pe.getFileVersion(dest),
@@ -942,8 +990,7 @@ async function applySwap(config, onLog) {
     log('reshadeSetupMissing');
   } else if (upgradingAsi) {
     const asiRel = path.relative(gameDir, path.join(exeDir, before.file));
-    const asiBackup = originalPath(gameDir, manifest, asiRel);
-    if (!fs.existsSync(asiBackup)) await copyOver(path.join(exeDir, before.file), asiBackup);
+    await keepOriginal(manifest, gameDir, asiRel, path.join(exeDir, before.file));
     await backupReShadeConfig(gameDir, exeDir, manifest);
 
     const known = listDir(exeDir);
@@ -960,8 +1007,7 @@ async function applySwap(config, onLog) {
     log('asiUpgraded', { file: before.file, from: before.version, to: setupVersion });
   } else if (upgradingProxy) {
     const rel = path.relative(gameDir, path.join(exeDir, before.file));
-    const backupPath = originalPath(gameDir, manifest, rel);
-    if (!fs.existsSync(backupPath)) await copyOver(path.join(exeDir, before.file), backupPath);
+    await keepOriginal(manifest, gameDir, rel, path.join(exeDir, before.file));
     await backupReShadeConfig(gameDir, exeDir, manifest);
     const known = listDir(exeDir);
     const result = await setup(reshadeSetup, [exePath, '--api', api, '--headless'], log);
@@ -1040,6 +1086,7 @@ async function applySwap(config, onLog) {
 async function restoreFiles(gameDir, manifest, onLog, { keepDisplaced = false } = {}) {
   const log = (code, params) => onLog && onLog({ code, params: params || {} });
   if (manifest.version !== 1 || !Array.isArray(manifest.replaced) || !Array.isArray(manifest.added)) throw fail('errBackupInvalid');
+  manifest = withoutStaleClaims(manifest);
   // Validate every path and backup before restoring the first file.
   for (const item of manifest.replaced) {
     journal.safePath(gameDir, item.rel);
@@ -1201,4 +1248,4 @@ async function makeReShadeConfigWritable(exeDir) {
   return cleared;
 }
 
-module.exports = { hookForApi, makeReShadeConfigWritable, applySwap, restore, restoreFiles, recoverableManifest, retireOldShaderCompiler, canWrite, backupRoot, compareVersions, beginManifest, originalPath, copyTracked, writeTracked, saveActiveManifest, enableAddonInIni, trackBeforeWrite, displaceFile };
+module.exports = { hookForApi, makeReShadeConfigWritable, applySwap, restore, restoreFiles, releaseRetired, recoverableManifest, retireOldShaderCompiler, canWrite, backupRoot, compareVersions, beginManifest, originalPath, copyTracked, writeTracked, saveActiveManifest, enableAddonInIni, trackBeforeWrite, displaceFile };

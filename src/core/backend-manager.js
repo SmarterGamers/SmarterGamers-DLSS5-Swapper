@@ -133,7 +133,7 @@ async function install(config, log = () => {}) {
       log({ code: 'backendSwitching', params: { from: old.route, to: config.route } });
       await saveProfile(config.gameDir, old);
       await core.restoreFiles(config.gameDir, old, log, { keepDisplaced: true });
-      if (old.replaced.some(item => item.kind === 'displaced')) await core.saveActiveManifest(config.gameDir, old);
+      await core.saveActiveManifest(config.gameDir, core.releaseRetired(old, config.route));
     }
     if (config.route !== 'pure-native') {
       const exeDir = config.exePath ? path.dirname(config.exePath) : config.gameDir;
