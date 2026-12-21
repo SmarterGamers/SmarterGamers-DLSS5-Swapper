@@ -53,7 +53,7 @@ async function main() {
     const run = async js => { const m = await send('Runtime.evaluate', { expression: `(async()=>{${js}})()`, awaitPromise: true, returnByValue: true }); if (m.result?.exceptionDetails) throw new Error(m.result.exceptionDetails.exception?.description); return m.result?.result?.value; };
     const shot = async name => { const m = await send('Page.captureScreenshot', { format: 'png' }); fs.writeFileSync(path.join(shots, name + '.png'), Buffer.from(m.result.data, 'base64')); };
     await send('Runtime.enable'); const q = JSON.stringify;
-    for (let i = 0; i < 240 && !(await run('return state.games.length')); i++) await wait(500);
+    for (let i = 0; i < 240 && !(await run("return typeof state !== 'undefined' && state.games.length")); i++) await wait(500);
     await wait(3000);
     const idle = async () => { for (let i = 0; i < 400; i++) { const s = await run(`return {b:jobRunning, d:!!document.querySelector('dialog.ask[open]')&&!document.querySelector('dialog.ask').innerText.includes('Leave it alone')}`); if (s.d) await run(`document.querySelector('dialog.ask .ask-go').click()`); if (!s.b) break; await wait(300); } await wait(1500); };
     const install = async (g, route) => { await run(`await openSheet(${q(g.dir)}); routeChoice.set(${q(g.dir)},${q(route)}); await openSheet(${q(g.dir)}); runJob('install',${q(g.dir)});`); await idle(); return run(`return jobLines`); };
