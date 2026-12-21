@@ -5,6 +5,7 @@ const net = require('node:net');
 const crypto = require('node:crypto');
 const protocol = require('./overlay-protocol');
 const preferences=require('./overlay-preferences');
+const elevation = require('./core/elevation');
 const { ipcMain } = require('electron');
 
 module.exports = async function startOverlayBridge({ BrowserWindow, userData, idleTakeoverMs = 5000 }) {
@@ -165,7 +166,12 @@ module.exports = async function startOverlayBridge({ BrowserWindow, userData, id
     sendLatest();
     win.webContents.invalidate();
   });
-    await new Promise((resolve, reject) => { server.once('error', reject); server.listen(pipeName, resolve); });
+    // Windows gives a pipe made by an elevated app permissions that a game started
+    // normally cannot write to, so each side waited for the other forever. Only
+    // then is the pipe opened to other programs on this PC; its name is random and
+    // everything read from it goes through the same size, rate and format checks.
+    const access = await elevation.isElevated() ? { readableAll: true, writableAll: true } : {};
+    await new Promise((resolve, reject) => { server.once('error', reject); server.listen({ path: pipeName, ...access }, resolve); });
     server.on('error', error => { console.error('Lab overlay transport:', error.message); close(); });
     fs.mkdirSync(userData, { recursive: true });
     fs.writeFileSync(endpoint, token, { mode: 0o600 });
